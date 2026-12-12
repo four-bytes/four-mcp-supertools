@@ -18,6 +18,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist/four-opencode-supertools.js"
 
+# Single source of truth for the expected tool count of the scenario below
+# (core + search + lsp + php). Bump it here when the scenario's modules gain a
+# tool — nothing else in this script pins a number.
+EXPECTED_TOOL_COUNT=21
+
 if [ ! -d "$ROOT/node_modules" ]; then
   cat >&2 <<'MSG'
 ERROR: node_modules is missing.
@@ -36,8 +41,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# A minimal PHP project (composer.json only) makes the documented 19-tool
-# default deterministic: core + search + lsp + php.
+# A minimal PHP project (composer.json only) makes the documented
+# EXPECTED_TOOL_COUNT default deterministic: core + search + lsp + php.
 PROJECT="$TMP_DIR/project"
 mkdir -p "$PROJECT"
 printf '{"require":{}}\n' > "$PROJECT/composer.json"
@@ -55,6 +60,9 @@ const assert = (condition: unknown, message: string): void => {
 const dist = process.env.SUPERTOOLS_DIST;
 assert(dist, 'SUPERTOOLS_DIST is set');
 
+const expected = Number(process.env.EXPECTED_TOOL_COUNT);
+assert(Number.isInteger(expected) && expected > 0, 'EXPECTED_TOOL_COUNT is a positive integer');
+
 const mod = await import(dist);
 const plugin = mod.default;
 assert(plugin && typeof plugin === 'object', 'default export is an object');
@@ -66,7 +74,7 @@ const cwd = process.cwd();
 
 const v1 = await plugin.server({ client: {}, directory: cwd, worktree: cwd });
 const v1Names = Object.keys(v1.tool ?? {}).sort();
-assert(v1Names.length === 19, `V1 registers 19 tools (got ${v1Names.length})`);
+assert(v1Names.length === expected, `V1 registers ${expected} tools (got ${v1Names.length})`);
 
 const registered: Array<{ name: string; input: Record<string, unknown> }> = [];
 const context = {
@@ -89,7 +97,7 @@ assert(
   JSON.stringify(v2Names) === JSON.stringify(v1Names),
   `V2 names match V1 (V1: ${v1Names.join(', ')} | V2: ${v2Names.join(', ')})`
 );
-assert(registered.length === 19, `V2 registers 19 tools (got ${registered.length})`);
+assert(registered.length === expected, `V2 registers ${expected} tools (got ${registered.length})`);
 
 for (const tool of registered) {
   const schema = tool.input;
@@ -112,16 +120,16 @@ BUN
 cd "$ROOT"
 bun run build
 
-# Run from the temp PHP project so the documented 19-tool default is active.
+# Run from the temp PHP project so the documented default is active.
 (
   cd "$PROJECT"
-  SUPERTOOLS_DIST="file://$DIST" bun "$CHECK"
+  EXPECTED_TOOL_COUNT="$EXPECTED_TOOL_COUNT" SUPERTOOLS_DIST="file://$DIST" bun "$CHECK"
 )
 
-cat <<'CHECKLIST'
+cat <<CHECKLIST
 
 What to look for on OpenCode V1 (manual):
-  [ ] the same 19 tool names are listed (no missing or renamed tool)
+  [ ] the same ${EXPECTED_TOOL_COUNT} tool names are listed (no missing or renamed tool)
   [ ] no console output or stray status noise in the terminal UI
   [ ] TUI is not garbled (no raw escape sequences, no broken layout)
 CHECKLIST
