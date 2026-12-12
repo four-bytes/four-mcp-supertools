@@ -4,6 +4,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+- `scripts/live-check-152.sh` derives the expected tool count from a single `EXPECTED_TOOL_COUNT` constant instead of pinning 19 in both the V1 and the V2 assertion; the checklist prose interpolates the same constant (#152).
+
 ## [0.19.0] - 2026-12-11
 
 ### Changed
