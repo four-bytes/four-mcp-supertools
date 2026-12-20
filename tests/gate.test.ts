@@ -289,7 +289,7 @@ describe('runGate', () => {
     expect('logLines' in (green.stamp?.steps[0] ?? {})).toBe(false);
   });
 
-  it('sanitizes step names into the log directory and keeps colons readable (#196)', async () => {
+  it('sanitizes step names into the log directory and replaces colons (#196, #194)', async () => {
     const dir = await makeRepo();
     const result = await runGate(
       [
@@ -303,8 +303,55 @@ describe('runGate', () => {
     expect(result.steps[0].log).toBe(join(gitDir, 'four-gate', '.._escape_evil.log'));
     expect(existsSync(join(gitDir, 'four-gate', '.._escape_evil.log'))).toBe(true);
     expect(existsSync(join(gitDir, 'escape', 'evil.log'))).toBe(false);
-    expect(result.steps[1].log).toBe(join(gitDir, 'four-gate', 'symfony:cache:clear.log'));
-    expect(existsSync(join(gitDir, 'four-gate', 'symfony:cache:clear.log'))).toBe(true);
+    expect(result.steps[1].log).toBe(join(gitDir, 'four-gate', 'symfony_cache_clear.log'));
+    expect(existsSync(join(gitDir, 'four-gate', 'symfony_cache_clear.log'))).toBe(true);
+  });
+
+  it('gives colliding sanitized step names deterministic distinct log files (#194)', async () => {
+    const dir = await makeRepo();
+    const outputs: Record<string, string> = { a: 'colon output\n', b: 'slash output\n' };
+    const result = await runGate(
+      [
+        { name: 'a:b', command: ['a'] },
+        { name: 'a/b', command: ['b'] },
+      ],
+      { cwd: dir, runner: async (command) => ({ exitCode: 0, output: outputs[command[0]!]! }) }
+    );
+
+    const gitDir = (await findGitDir(dir)) as string;
+    const logDir = join(gitDir, 'four-gate');
+    const first = basename(result.steps[0].log as string);
+    const second = basename(result.steps[1].log as string);
+    expect(first).toMatch(/^a_b-[0-9a-f]{8}\.log$/);
+    expect(second).toMatch(/^a_b-[0-9a-f]{8}\.log$/);
+    expect(first).not.toBe(second);
+    expect(readFileSync(join(logDir, first), 'utf8')).toBe('colon output\n');
+    expect(readFileSync(join(logDir, second), 'utf8')).toBe('slash output\n');
+    expect(readStamp(gitDir)?.steps.map((step) => step.log)).toEqual([
+      join(logDir, first),
+      join(logDir, second),
+    ]);
+  });
+
+  it('keeps running and writes the stamp when a step log cannot be written (#194)', async () => {
+    const dir = await makeRepo();
+    const gitDir = (await findGitDir(dir)) as string;
+    writeFileSync(join(gitDir, 'four-gate'), 'blocks the log dir\n', 'utf8');
+
+    const result = await runGate([{ name: 'lint', command: ['ok'] }], {
+      cwd: dir,
+      runner: async () => ({ exitCode: 1, output: 'boom\n' }),
+    });
+
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0].ok).toBe(false);
+    expect(result.steps[0].log).toBeUndefined();
+    expect(result.steps[0].logError).toBeTruthy();
+    expect(result.overall).toBe('red');
+    const stamp = readStamp(gitDir);
+    expect(stamp?.steps).toHaveLength(1);
+    expect(stamp?.steps[0].log).toBeUndefined();
+    expect('logError' in (stamp?.steps[0] ?? {})).toBe(false);
   });
 
   it('writes logs into the resolved worktree git dir when .git is a file (#196)', async () => {
@@ -564,6 +611,97 @@ describe('detectGateSteps', () => {
     const detection = await detectGate(dir);
     expect(detection.steps.map((step) => step.name)).not.toContain('tests');
     expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+  });
+
+  it('ignores Deno test files in skipped directories (#194)', async () => {
+    const dir = tempDir();
+    for (const skipped of [
+      'node_modules',
+      '.git',
+      'dist',
+      'vendor',
+      'target',
+      '.next',
+      'coverage',
+      'build',
+      '.worktrees',
+    ]) {
+      const nested = join(dir, skipped, 'nested');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, 'calc_test.ts'), `${denoTestCall}'x', () => {});\n`, 'utf8');
+    }
+
+    const detection = await detectGate(dir);
+    expect(detection.steps).toEqual([]);
+    expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+  });
+
+  it('stops the Deno directory scan at the directory-visit cap (#194)', async () => {
+    const dir = tempDir();
+    const deepest = join(dir, ...Array.from({ length: 500 }, (_, i) => `d${i}`));
+    mkdirSync(deepest, { recursive: true });
+    writeFileSync(join(deepest, 'calc_test.ts'), `${denoTestCall}'x', () => {});\n`, 'utf8');
+
+    const detection = await detectGate(dir);
+    expect(detection.steps).toEqual([]);
+    expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+  });
+
+  it('ignores Deno.test( in inline strings and comments but detects an indented call (#194)', async () => {
+    const ignored = tempDir();
+    mkdirSync(join(ignored, 'tests'), { recursive: true });
+    writeFileSync(
+      join(ignored, 'tests', 'strings.test.ts'),
+      `const s = "${denoTestCall}";\n// ${denoTestCall}'x', () => {});\n`,
+      'utf8'
+    );
+    const skipped = await detectGate(ignored);
+    expect(skipped.steps).toEqual([]);
+    expect(skipped.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+
+    const detected = tempDir();
+    mkdirSync(join(detected, 'tests'), { recursive: true });
+    writeFileSync(
+      join(detected, 'tests', 'indented_test.ts'),
+      `  ${denoTestCall}'x', () => {});\n`,
+      'utf8'
+    );
+    const detection = await detectGate(detected);
+    expect(detection.steps.map((step) => step.name)).toEqual(['tests']);
+    expect(detection.steps[0].command).toEqual(['deno', 'test']);
+  });
+});
+
+describe('gate_run output alignment (#194)', () => {
+  function toolCtx(dir: string) {
+    return {
+      sessionID: 'test-session',
+      messageID: 'test-message',
+      agent: 'test-agent',
+      directory: dir,
+      worktree: dir,
+      abort: new globalThis.AbortController().signal,
+      metadata: () => ({}),
+      ask: async () => {},
+    };
+  }
+
+  it('pads the skipped tests line to align with a 4-char step name', async () => {
+    const dir = await makeRepo();
+    writeFileSync(join(dir, 'composer.json'), '{}', 'utf8');
+    mkdirSync(join(dir, 'vendor', 'bin'), { recursive: true });
+    writeFileSync(join(dir, 'vendor', 'bin', 'pint'), '', 'utf8');
+
+    const raw = await gateRunTool.execute({ directory: dir }, toolCtx(dir));
+    const output = typeof raw === 'string' ? raw : raw.output;
+    const lines = output.split('\n');
+    const lintLine = lines.find((line) => /^ {2}lint {2,}/.test(line));
+    const testsLine = lines.find((line) => /^ {2}tests {2,}/.test(line));
+    expect(lintLine).toBeDefined();
+    expect(testsLine).toBeDefined();
+    expect(testsLine).toContain('skipped');
+    const lintStatus = lintLine!.trim().split(/\s+/)[1]!;
+    expect(lintLine!.indexOf(lintStatus, 2)).toBe(testsLine!.indexOf('skipped'));
   });
 });
 

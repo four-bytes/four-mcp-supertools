@@ -14751,7 +14751,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@four-bytes/four-mcp-supertools",
-    version: "0.22.1",
+    version: "0.22.2",
     description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
     type: "module",
     bin: {
@@ -15592,7 +15592,11 @@ function cloneStep(step) {
 }
 function hasDenoTestFiles(dir) {
   let inspected = 0;
+  let visitedDirs = 0;
   function scan(current) {
+    if (visitedDirs >= DENO_SCAN_MAX_DIRS)
+      return false;
+    visitedDirs += 1;
     let entries;
     try {
       entries = readdirSync3(current, { withFileTypes: true });
@@ -15616,7 +15620,8 @@ function hasDenoTestFiles(dir) {
         continue;
       inspected += 1;
       try {
-        if (readFileSync8(full, "utf8").includes("Deno.test("))
+        const content = readFileSync8(full, "utf8");
+        if (content.split(/\r?\n/).some((line) => DENO_TEST_LINE.test(line)))
           return true;
       } catch {}
       if (inspected >= DENO_SCAN_MAX_FILES)
@@ -15782,11 +15787,24 @@ function countLines(text) {
   return parts2.length;
 }
 function sanitizeStepFileName(name2) {
-  const safe = name2.replace(/[^A-Za-z0-9._:-]/g, "_");
+  const safe = name2.replace(/[^A-Za-z0-9._-]/g, "_");
   return safe.length > 0 ? safe : "_";
 }
-function gateLogPath(gitDir, stepName) {
-  return join9(gitDir, GATE_LOG_DIR, `${sanitizeStepFileName(stepName)}.log`);
+function assignLogFileNames(steps) {
+  const bases = steps.map((step) => sanitizeStepFileName(step.name));
+  const counts = new Map;
+  for (const base of bases)
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  const seen = new Map;
+  return steps.map((step, index) => {
+    const base = bases[index];
+    if ((counts.get(base) ?? 0) <= 1)
+      return `${base}.log`;
+    const occurrence = (seen.get(base) ?? 0) + 1;
+    seen.set(base, occurrence);
+    const hash2 = createHash("sha256").update(`${step.name}\x00${occurrence}`).digest("hex").slice(0, 8);
+    return `${base}-${hash2}.log`;
+  });
 }
 function stampStep(step) {
   return {
@@ -15837,7 +15855,9 @@ async function runGate(steps, options) {
       }
     }
   } catch {}
-  for (const step of steps) {
+  const logFileNames = assignLogFileNames(steps);
+  for (let index = 0;index < steps.length; index++) {
+    const step = steps[index];
     const startedAt = Date.now();
     let exitCode;
     let output;
@@ -15855,16 +15875,20 @@ async function runGate(steps, options) {
     }
     const durationMs = Date.now() - startedAt;
     const ok = exitCode === 0;
-    const logFile = gateLogPath(gitDir, step.name);
-    mkdirSync(logDir, { recursive: true });
-    writeFileSync5(logFile, output, "utf8");
+    const logFile = join9(logDir, logFileNames[index]);
+    let logError;
+    try {
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync5(logFile, output, "utf8");
+    } catch (error45) {
+      logError = error45 instanceof Error ? error45.message : String(error45);
+    }
     const stepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
-      log: logFile,
-      logLines: countLines(output),
+      ...logError === undefined ? { log: logFile, logLines: countLines(output) } : { logError },
       ...ok ? {} : { detail: step.hint ? `${step.hint}
 ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     };
@@ -15899,7 +15923,7 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
   }
   return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
 }
-var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, defaultGateRunner = async (command, options) => {
+var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, DENO_SCAN_MAX_DIRS = 500, DENO_TEST_LINE, defaultGateRunner = async (command, options) => {
   const proc = Bun.spawn(command, {
     cwd: options.cwd,
     env: options.env,
@@ -15933,7 +15957,18 @@ var init_gate = __esm(() => {
   init_ts_module();
   GATE_TOOL_VERSION = package_default.version;
   decoder = new TextDecoder;
-  DENO_SCAN_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "vendor", "target"]);
+  DENO_SCAN_SKIP_DIRS = new Set([
+    "node_modules",
+    ".git",
+    "dist",
+    "vendor",
+    "target",
+    ".next",
+    "coverage",
+    "build",
+    ".worktrees"
+  ]);
+  DENO_TEST_LINE = /^\s*Deno\.test\(/;
 });
 
 // src/tools/gate-run.ts
@@ -15952,9 +15987,9 @@ var init_gate_run = __esm(() => {
 
 Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
 
-Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test) / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
     },
@@ -15973,7 +16008,7 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         });
         if (result.error)
           return `Error: ${result.error}`;
-        const width = Math.max(4, ...result.steps.map((step) => step.name.length));
+        const width = Math.max(4, ...result.steps.map((step) => step.name.length), ...result.testsSkipped ? ["tests".length] : []);
         const lines = [];
         for (const step of result.steps) {
           const seconds = (step.durationMs / 1000).toFixed(1);
@@ -15986,6 +16021,9 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
           }
           if (!step.ok && step.log) {
             lines.push(`    log: ${step.log} (${step.logLines ?? 0} lines)`);
+          }
+          if (!step.ok && step.logError) {
+            lines.push(`    log not written: ${step.logError}`);
           }
         }
         if (result.testsSkipped) {

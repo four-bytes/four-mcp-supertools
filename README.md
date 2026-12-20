@@ -69,8 +69,9 @@ Install through the four-bytes marketplace as `four-supertools@four-bytes`; for
 local development point Claude Code at the folder with
 `claude --plugin-dir /path/to/four-mcp-supertools/claude-plugin`.
 **Permission note:** the tools execute project commands like Bash — `gate_run`
-runs the project's gate steps (lockfile, lint, typecheck, tests and any
-`.supertools.json` `gate.steps`) and writes `.git/four-gate.json`, while
+runs the project's gate steps (auto-detected lockfile, lint, typecheck and
+tests; a non-empty `.supertools.json` `gate.steps` replaces auto-detection
+completely instead of adding to it) and writes `.git/four-gate.json`, while
 `lint_file`/`run_tests` invoke linters and test commands. Review before use in
 untrusted projects.
 
@@ -243,8 +244,8 @@ Run the project's full local quality gate once and write the result to `.git/fou
 2. **static analysis** — PHP + `vendor/bin/phpstan` → `php vendor/bin/phpstan analyse --no-progress`; TS `scripts.typecheck` → `bun run typecheck`, else tsconfig → `bun x tsc --noEmit`; Deno → `deno check <export entry>`; Go → `go build ./...` + `golangci-lint run ./...` (when installed); Rust → `cargo clippy --all-targets`.
 3. **framework gate** — only when `bin/console` exists: `cache:clear`, `lint:container`, `lint:yaml`, `lint:twig`, `lint:xliff`, skipping commands the console does not list.
 4. **tests** — PHPUnit / `deno test` / `go test ./...` / `cargo test` / Vitest / Jest / `bun test`.
-   - `deno test` is chosen when `deno.json`/`deno.jsonc` exists. For a project without one, the Deno test-file heuristic applies only when no Bun/Node project marker exists: a recursive scan (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`, at most 200 `_test.ts`/`.test.ts` files) finds `Deno.test(`. A Bun/Node marker is checked first and wins over the heuristic.
-   - `bun test` is the fallback only when a Bun/Node marker exists in the project root: `package.json`, `bun.lock`, `bun.lockb` or `bunfig.toml`. Vitest/Jest packages in `package.json` keep their `bun x vitest run` / `bun x jest` commands. A TS project with `tsconfig.json` but no Bun/Node marker gets no `bun test` fallback (no tests step, red/incomplete unless tests are configured).
+   - `deno test` is chosen when `deno.json`/`deno.jsonc` exists. For a project without one, the Deno test-file heuristic applies only when no Bun/Node project marker exists: a recursive scan (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`, `.next`, `coverage`, `build`, `.worktrees`; at most 200 `_test.ts`/`.test.ts` files and 500 visited directories) matches a line starting with optional whitespace then `Deno.test(` (`^\s*Deno\.test\(`; inline strings and comments do not match) and picks `deno test`. A Bun/Node marker is checked first and wins over the heuristic.
+   - With a Bun/Node marker, test-runner precedence is: Vitest/Jest from `package.json` (`bun x vitest run` / `bun x jest`) wins first, then `bun test`. `bun test` is the fallback only when a Bun/Node marker exists in the project root: `package.json`, `bun.lock`, `bun.lockb` or `bunfig.toml`. A TS project with `tsconfig.json` but no Bun/Node marker gets no `bun test` fallback (no tests step, red/incomplete unless tests are configured).
    - **No test runner detected:** no tests step runs. `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp, so `gate_verify` reports `fresh-red` until tests are configured. The CLI exits 1.
    - A non-empty `.supertools.json` `gate.steps` replaces auto-detection completely: no skipped-tests marker, and the gate is green when the configured steps pass (even without a tests step).
 
@@ -252,9 +253,9 @@ PHP steps run with `XDEBUG_MODE=off`.
 
 **Parameters:** `directory` (optional) — project directory, defaults to the tool context.
 
-**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines) plus one `    log: <absolute path> (N lines)` line for a failed step, then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected (padded to the same step-name width), failure details only (tail ≤ 20 lines) plus one `    log: <absolute path> (N lines)` line for a failed step — or `    log not written: <reason>` when the log could not be written — then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
 
-**Logs:** each executed step's complete combined stdout+stderr is written to `<gitDir>/four-gate/<step>.log`, using the absolute path derived from the resolved git directory (the same base as the `.git/four-gate.json` stamp; in a linked worktree where `.git` is a file the real git dir is `.git/worktrees/<name>`, so logs land under `<main>/.git/worktrees/<name>/four-gate/` and the printed path is that absolute path), overwritten on every run, green steps included. Stale `*.log` files from removed steps are deleted at the start of each run. Step names are sanitized to a safe file name (letters, digits, `.`, `_`, `:`, `-` are kept; other characters become `_`). `N` counts the lines of the full output (`''` → 0, a single trailing newline adds no line, CRLF is normalized). The failure detail stays the short tail.
+**Logs:** each executed step's complete combined stdout+stderr is written to `<gitDir>/four-gate/<step>.log`, using the absolute path derived from the resolved git directory (the same base as the `.git/four-gate.json` stamp; in a linked worktree where `.git` is a file the real git dir is `.git/worktrees/<name>`, so logs land under `<main>/.git/worktrees/<name>/four-gate/` and the printed path is that absolute path), overwritten on every run, green steps included. A failed log write never aborts the gate: the step still runs and records its result and stamp without a log path, and the tool prints `    log not written: <reason>` instead. Stale `*.log` files from removed steps are deleted at the start of each run. Step names are sanitized to a safe file name (letters, digits, `.`, `_`, `-` are kept; `:` and other characters become `_`). If several step names sanitize to the same base (for example `a:b` and `a/b` → `a_b`), each colliding step gets a deterministic `-<8hex>` suffix derived from the original name and occurrence so the logs stay distinct; unique names keep `<base>.log`. `N` counts the lines of the full output (`''` → 0, a single trailing newline adds no line, CRLF is normalized). The failure detail stays the short tail.
 
 **Stamp:** `.git/four-gate.json`
 
@@ -262,7 +263,7 @@ PHP steps run with `XDEBUG_MODE=off`.
 {
   "version": 1,
   "tool": "gate_run",
-  "toolVersion": "0.22.1",
+  "toolVersion": "0.22.2",
   "fingerprint": "<sha256>",
   "head": "<sha|null>",
   "gatedAt": "2026-12-09T12:00:00.000Z",
@@ -273,7 +274,7 @@ PHP steps run with `XDEBUG_MODE=off`.
 }
 ```
 
-Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. The stamp schema and `gate_verify` are unchanged.
+Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. The stamp version, validation and `gate_verify` are unchanged.
 
 The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untracked, non-ignored file (path + bytes), so any edit or new file invalidates it.
 
@@ -991,9 +992,11 @@ To filter tools for a single agent, use opencode's own `tools` config instead of
 
 Per-project configuration for the framework tools lives in `.supertools.json` at
 the project root (the project directory or worktree). The file is optional;
-without it the tools use their defaults. It is revalidated on every call with a
-cheap `stat` (`mtimeMs` + `size`), so creating, editing or deleting the file
-takes effect on the next tool call in the same process without a restart. Module
+without it the tools use their defaults. It is revalidated with a cheap `stat`
+(`mtimeMs` + `size`) on calls that read the config, such as `gate_run`, so
+creating, editing or deleting the file takes effect on the next such call in the
+same process without a restart. A re-read requires the stat identity to change:
+an edit that preserves both `mtimeMs` and `size` is not detected. Module
 selection is the exception: the tool set is fixed at plugin start, so changes
 to `modules` take effect only after a restart.
 
@@ -1020,10 +1023,13 @@ to `modules` take effect only after a restart.
 project root only: includes are added on top of the plugin-level selection and
 excludes are removed afterwards (include first, then exclude). Dependencies of
 included modules are still resolved, and `core` cannot be removed (`gate` can be
-excluded explicitly). The file is read per root and revalidated on every call
-(`stat` on `mtimeMs` + `size`); `modules` selection is evaluated once at plugin
-startup and stays fixed for the process lifetime, so restart to apply `modules`
-changes. Other config sections (`twig`, `lsp`, `gate`) apply on the next call.
+excluded explicitly). The file is read per root and revalidated on calls that
+read the config (`stat` on `mtimeMs` + `size`); an edit that preserves both
+`mtimeMs` and `size` is not detected. `modules` selection is evaluated once at
+plugin startup and stays fixed for the process lifetime, so restart to apply
+`modules` changes. Other config sections (`twig`, `lsp`, `gate`) are read on
+demand; `lsp.servers` changes apply only when an LSP server is next started (a
+running client is reused per `serverId::root`).
 
 `twig.tags` maps a Twig tag name to its kind and overrides auto-detection.
 Unknown keys are ignored for forward compatibility. Invalid schemas are reported

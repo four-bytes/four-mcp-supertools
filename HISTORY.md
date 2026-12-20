@@ -2,6 +2,24 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.22.2] - 2026-12-20
+
+### Fixed
+- `gate_run` log writes are guarded per step (#194): a failed `mkdir`/`writeFile` no longer aborts the run. The step still runs, its result is recorded and the stamp is written, without a log path; the tool prints `    log not written: <reason>` for a failed step and `logError` is stripped from the stamp.
+- `gate_run` log file names no longer collide (#194): steps that sanitize to the same base (for example `a:b` and `a/b`, both `a_b`) get a deterministic `-<8hex>` suffix derived from the original name and occurrence; unique names keep `<base>.log`. Step-name sanitization replaces `:` with `_` (allowed set `A-Za-z0-9._-`).
+- CLI `gate run` derives `overall`/`ok` from the anchored `/^overall: (green|red|incomplete)$/m` line (#194), so a failure detail line containing `overall: green` cannot make the CLI exit 0.
+- `gate_run` width calculation includes `tests` when the tests-skipped line is printed (#194), keeping status columns aligned with short step names such as `lint`.
+- Deno test-file heuristic (#194): directory visits are capped at 500 (each `scan()` call counts) and `.next`, `coverage`, `build`, `.worktrees` join the skipped directories; `Deno.test(` must start a line after optional whitespace (`/^\s*Deno\.test\(/`), so inline strings and comments no longer match.
+- `scripts/check-claude-plugin.ts` (#194): `.mcp.json` args must be exactly the launch vector; live stdio sessions wait for the `initialize` reply before sending `notifications/initialized` + `tools/list`/`tools/call`; the unlisted-file check uses `Object.hasOwn`.
+- `scripts/sync-claude-plugin.ts` (#194): fails when no git HEAD commit can be resolved (no `commit: null`), and stages the bundle in a temp directory before swapping `claude-plugin/server/` (backup and restore on swap failure) so a staging or swap failure leaves the existing bundle untouched. `BUNDLE.json` `commit` is the source HEAD the build ran from (working tree may be dirty): bump versions → run sync (records current HEAD) → commit code + bundle, so it is usually the parent commit, not the commit containing the bundle.
+
+### Changed
+- `scripts/check-claude-plugin.ts --selftest` now has four negative scenarios (tampered bundle, absolute `args[0]`, `--groups auto`, extra `--root`).
+- Docs (#194): `run_tests` required `test_file` wording, Claude Code 30-minute MCP tool-call idle limit link, `gate.steps` replaces auto-detection, Vitest/Jest precedence and the updated Deno heuristic, per-step log output (`log not written`, collision suffix, colon sanitization), stamp wording, config revalidation narrowed to calls that read the config and to changes of `mtimeMs`/`size`, `lsp.servers` changes apply when a server is next started, plugin status rewritten for v0.22.2, HISTORY 0.21.1 `Changed` section with migration.
+
+### Added
+- Tests for skipped Deno directories and the directory-visit cap, line-anchored Deno detection (negative inline string/comment), colliding log names, log-write failure, CLI anchored `overall`, tests-skipped width alignment, and same-size config reload via `utimesSync` (#194).
+
 ## [0.22.1] - 2026-12-20
 
 ### Fixed
@@ -14,8 +32,11 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [0.21.1] - 2026-12-20
 
+### Changed
+- `gate_run` test-runner behaviour change (#195): a PHP project without `vendor/bin/phpunit` and a TS project with `tsconfig.json` but without a Bun/Node marker no longer get a fallback tests step. With no test runner detected, no tests step runs: `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp (`gate_verify` → `fresh-red`); the CLI exits 1. **Migration:** configure explicit `gate.steps` in `.supertools.json` (a non-empty list still replaces auto-detection completely and may be green with any steps).
+
 ### Fixed
-- `gate_run` test-runner detection (#195): the `bun test` fallback now requires a Bun/Node project marker in the root (`package.json`, `bun.lock`, `bun.lockb`, `bunfig.toml`). The Bun/Node marker is checked before the Deno test-file heuristic and wins (Vitest/Jest detection from `package.json` stays unchanged). Only when no Bun/Node marker exists does the Deno heuristic apply: without `deno.json(c)`, a recursive scan of up to 200 `_test.ts`/`.test.ts` files (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`) looks for `Deno.test(` and picks `deno test`. A TS project with tsconfig but without package.json/bun marker now gets no bun test fallback and is red (incomplete) unless tests are configured. When auto-detection finds no test runner at all (no marker/Deno tests, or PHP without `vendor/bin/phpunit`), no tests step runs: `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp (`gate_verify` → `fresh-red`); the CLI exits 1. `.supertools.json` `gate.steps` still replaces auto-detection completely and may be green with any steps. Audited lint/typecheck detection: every step is marker-driven, so a no-marker project emits no lint/typecheck steps (covered by tests).
+- `gate_run` test-runner detection (#195): the `bun test` fallback now requires a Bun/Node project marker in the root (`package.json`, `bun.lock`, `bun.lockb`, `bunfig.toml`). The Bun/Node marker is checked before the Deno test-file heuristic and wins (Vitest/Jest detection from `package.json` stays unchanged). Only when no Bun/Node marker exists does the Deno heuristic apply: without `deno.json(c)`, a recursive scan of up to 200 `_test.ts`/`.test.ts` files (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`) looks for `Deno.test(` and picks `deno test`. Audited lint/typecheck detection: every step is marker-driven, so a no-marker project emits no lint/typecheck steps (covered by tests).
 
 ## [0.21.0] - 2026-12-20
 

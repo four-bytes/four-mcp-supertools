@@ -13,10 +13,10 @@
 // tools over a real stdio session (tools/list plus gate_verify on an empty git
 // repository, which must report `missing`).
 //
-// `--selftest` copies this repo three times into a temp dir (excluding .git,
+// `--selftest` copies this repo four times into a temp dir (excluding .git,
 // node_modules and dist, with node_modules symlinked for the freshness build)
-// and asserts that a tampered bundle, an absolute args[0] and a `--groups auto`
-// launch all fail with their marker. No network.
+// and asserts that a tampered bundle, an absolute args[0], a `--groups auto`
+// launch and an extra `--root` arg all fail with their marker. No network.
 
 import { createHash } from 'node:crypto';
 import {
@@ -168,6 +168,17 @@ async function selftest(): Promise<number> {
       writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`);
       record('groups override', runGateIn(root), '--groups', 'a --groups launch');
     }
+
+    // d. extra --root — `.mcp.json` appends a duplicate --root pair; the args
+    //    vector must be exactly the expected launch line.
+    {
+      const root = copyFixture(tmp, 'extra-root');
+      const file = join(root, 'claude-plugin', '.mcp.json');
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { args: string[] }>;
+      parsed[EXPECTED_NAME]!.args.push('--root', '${CLAUDE_PROJECT_DIR}');
+      writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`);
+      record('extra --root', runGateIn(root), 'args are exactly', 'extra --root args');
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -313,12 +324,18 @@ expect(
   `args[0] is ${JSON.stringify(stringArgs[0])}`,
 );
 
-const rootIndex = stringArgs.indexOf('--root');
-const projectIndex = stringArgs.indexOf('${CLAUDE_PROJECT_DIR}');
+const expectedArgs = [
+  '${CLAUDE_PLUGIN_ROOT}/server/mcp.js',
+  '--root',
+  '${CLAUDE_PROJECT_DIR}',
+];
+const exactArgs =
+  args.length === expectedArgs.length &&
+  expectedArgs.every((expected, index) => args[index] === expected);
 expect(
-  'args carry --root then ${CLAUDE_PROJECT_DIR}',
-  rootIndex >= 0 && projectIndex === rootIndex + 1,
-  `args are ${JSON.stringify(stringArgs)}`,
+  'args are exactly the launch vector',
+  exactArgs,
+  `args must be exactly ${JSON.stringify(expectedArgs)}, got ${JSON.stringify(args)}`,
 );
 
 const absolute = stringArgs.filter((value) => value.startsWith('/') || isAbsolute(value));
@@ -442,7 +459,7 @@ if (existsSync(SERVER_DIR)) {
   const unlisted = entries
     .filter((entry) => {
       if (entry.name === 'BUNDLE.json') return false;
-      return !(entry.isFile() && files !== undefined && entry.name in files);
+      return !(entry.isFile() && files !== undefined && Object.hasOwn(files, entry.name));
     })
     .map((entry) => entry.name);
   expect(
@@ -525,11 +542,12 @@ function launchArgv(pluginRoot: string, projectDir: string): string[] | null {
   ];
 }
 
+type SessionPhase = { messages: unknown[]; waitForIds: number[] };
+
 async function session(
   argv: string[],
   cwd: string,
-  messages: unknown[],
-  waitForIds: number[],
+  phases: SessionPhase[],
 ): Promise<Map<number, Reply>> {
   const proc = Bun.spawn(argv, {
     cwd,
@@ -568,14 +586,19 @@ async function session(
   })();
 
   let writeError: Error | undefined;
+  let missingIds: number[] = [];
   try {
-    for (const message of messages) {
-      proc.stdin.write(`${JSON.stringify(message)}\n`);
-      proc.stdin.flush();
-    }
-    const deadline = Date.now() + STDIO_TIMEOUT_MS;
-    while (Date.now() < deadline && !waitForIds.every((id) => replies.has(id))) {
-      await Bun.sleep(50);
+    for (const phase of phases) {
+      for (const message of phase.messages) {
+        proc.stdin.write(`${JSON.stringify(message)}\n`);
+        proc.stdin.flush();
+      }
+      const deadline = Date.now() + STDIO_TIMEOUT_MS;
+      while (Date.now() < deadline && !phase.waitForIds.every((id) => replies.has(id))) {
+        await Bun.sleep(50);
+      }
+      missingIds = phase.waitForIds.filter((id) => !replies.has(id));
+      if (missingIds.length > 0) break;
     }
   } catch (error) {
     writeError = error as Error;
@@ -605,14 +628,14 @@ async function session(
     await Promise.race([Promise.allSettled([pumpOut, pumpErr]), Bun.sleep(1000)]);
   }
 
-  const missing = waitForIds.filter((id) => !replies.has(id));
-  if (missing.length > 0) {
+  if (missingIds.length > 0) {
     throw new Error(
-      `no reply for id(s) ${missing.join(', ')} within ${STDIO_TIMEOUT_MS} ms` +
+      `no reply for id(s) ${missingIds.join(', ')} within ${STDIO_TIMEOUT_MS} ms` +
         `${stderr.trim() ? `; stderr: ${stderr.trim()}` : ''}` +
         `${writeError ? `; writing failed: ${writeError.message}` : ''}`,
     );
   }
+  if (writeError !== undefined) throw writeError;
   return replies;
 }
 
@@ -636,16 +659,16 @@ if (mcp !== undefined) {
     fail('stdio tools/list session', '.mcp.json has no usable four-supertools launch command/args');
   } else {
     try {
-      const replies = await session(
-        argv,
-        ROOT,
-        [
-          initializeMessage(),
-          { jsonrpc: '2.0', method: 'notifications/initialized' },
-          { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-        ],
-        [1, 2],
-      );
+      const replies = await session(argv, ROOT, [
+        { messages: [initializeMessage()], waitForIds: [1] },
+        {
+          messages: [
+            { jsonrpc: '2.0', method: 'notifications/initialized' },
+            { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+          ],
+          waitForIds: [2],
+        },
+      ]);
       const init = replies.get(1)!;
       const list = replies.get(2)!;
       if (init.error !== undefined) {
@@ -694,21 +717,21 @@ if (mcp !== undefined) {
         fail('live gate_verify session', '.mcp.json has no usable launch command/args');
       } else {
         try {
-          const replies = await session(
-            argv,
-            tempRepo,
-            [
-              initializeMessage(),
-              { jsonrpc: '2.0', method: 'notifications/initialized' },
-              {
-                jsonrpc: '2.0',
-                id: 2,
-                method: 'tools/call',
-                params: { name: 'gate_verify', arguments: {} },
-              },
-            ],
-            [1, 2],
-          );
+          const replies = await session(argv, tempRepo, [
+            { messages: [initializeMessage()], waitForIds: [1] },
+            {
+              messages: [
+                { jsonrpc: '2.0', method: 'notifications/initialized' },
+                {
+                  jsonrpc: '2.0',
+                  id: 2,
+                  method: 'tools/call',
+                  params: { name: 'gate_verify', arguments: {} },
+                },
+              ],
+              waitForIds: [2],
+            },
+          ]);
           const init = replies.get(1)!;
           const call = replies.get(2)!;
           if (init.error !== undefined) {
