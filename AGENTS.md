@@ -1,9 +1,9 @@
-# AGENTS.md — four-opencode-supertools
+# AGENTS.md — four-mcp-supertools
 
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
-- Repo: `four-bytes/four-opencode-supertools`
-- Package: `@four-bytes/four-opencode-supertools` v0.20.0
+- Repo: `four-bytes/four-mcp-supertools`
+- Package: `@four-bytes/four-mcp-supertools` v0.20.1
 - Build: `bun run build` → `dist/four-opencode-supertools.js`, `dist/mcp.js`, `dist/cli.js`
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
 - Lint: `bun run lint` (`eslint src/ tests/`)

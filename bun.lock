@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@four-bytes/four-opencode-supertools",
+      "name": "@four-bytes/four-mcp-supertools",
       "dependencies": {
         "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.17.0",
         "@modelcontextprotocol/sdk": "1.32.2",

@@ -10,7 +10,7 @@ import { peekLspRegistry } from './lib/lsp-registry';
 import type { ToolLocation, V2ToolEditor } from './lib/v2-adapter';
 import { toV2Registration } from './lib/v2-adapter';
 
-const PLUGIN_ID = 'four-opencode-supertools';
+const PLUGIN_ID = 'four-mcp-supertools';
 
 const disposeLspRegistry = async (): Promise<void> => {
   await peekLspRegistry()?.dispose();

@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug in four-opencode-supertools
+about: Report a bug in four-mcp-supertools
 title: "bug: "
 labels: bug
 assignees: ""

@@ -3,7 +3,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * four-opencode-supertools MCP entry point (#186) — stdio, JSON-RPC.
+ * four-mcp-supertools MCP entry point (#186) — stdio, JSON-RPC.
  *
  * stdout is the protocol channel and carries JSON-RPC only. Every diagnostic,
  * including the startup line, goes to stderr. `--help` and `--list-tools` are

@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * CLI arguments for the four-opencode-supertools MCP server (#186).
+ * CLI arguments for the four-mcp-supertools MCP server (#186).
  *
  * No argument-parser dependency: every flag must fail loudly instead of being
  * silently ignored. Unknown flags and positional arguments are usage errors

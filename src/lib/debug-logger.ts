@@ -3,4 +3,4 @@ import { createJsonlLogger } from '@four-bytes/opencode-plugin-lib';
 
 export type { DebugEvent } from '@four-bytes/opencode-plugin-lib';
 
-export const logDebugEvent = createJsonlLogger('four-opencode-supertools');
+export const logDebugEvent = createJsonlLogger('four-mcp-supertools');

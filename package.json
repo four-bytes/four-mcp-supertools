@@ -1,6 +1,6 @@
 {
-  "name": "@four-bytes/four-opencode-supertools",
-  "version": "0.20.0",
+  "name": "@four-bytes/four-mcp-supertools",
+  "version": "0.20.1",
   "description": "Token-efficient supertools for opencode agents — patch_file via unified diff and more",
   "type": "module",
   "bin": {
@@ -19,7 +19,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/four-bytes/four-opencode-supertools"
+    "url": "https://github.com/four-bytes/four-mcp-supertools"
   },
   "publishConfig": {
     "access": "public"
