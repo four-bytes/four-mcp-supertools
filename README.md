@@ -252,7 +252,9 @@ PHP steps run with `XDEBUG_MODE=off`.
 
 **Parameters:** `directory` (optional) — project directory, defaults to the tool context.
 
-**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines), then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines) plus one `    log: <absolute path> (N lines)` line for a failed step, then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+
+**Logs:** each executed step's complete combined stdout+stderr is written to `<gitDir>/four-gate/<step>.log`, using the absolute path derived from the resolved git directory (the same base as the `.git/four-gate.json` stamp; in a linked worktree where `.git` is a file the real git dir is `.git/worktrees/<name>`, so logs land under `<main>/.git/worktrees/<name>/four-gate/` and the printed path is that absolute path), overwritten on every run, green steps included. Stale `*.log` files from removed steps are deleted at the start of each run. Step names are sanitized to a safe file name (letters, digits, `.`, `_`, `:`, `-` are kept; other characters become `_`). `N` counts the lines of the full output (`''` → 0, a single trailing newline adds no line, CRLF is normalized). The failure detail stays the short tail.
 
 **Stamp:** `.git/four-gate.json`
 
@@ -260,14 +262,18 @@ PHP steps run with `XDEBUG_MODE=off`.
 {
   "version": 1,
   "tool": "gate_run",
-  "toolVersion": "0.18.0",
+  "toolVersion": "0.22.0",
   "fingerprint": "<sha256>",
   "head": "<sha|null>",
   "gatedAt": "2026-12-09T12:00:00.000Z",
   "overall": "green",
-  "steps": [{ "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0 }]
+  "steps": [
+    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "log": "/path/to/repo/.git/four-gate/lint.log" }
+  ]
 }
 ```
+
+Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. The stamp schema and `gate_verify` are unchanged.
 
 The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untracked, non-ignored file (path + bytes), so any edit or new file invalidates it.
 

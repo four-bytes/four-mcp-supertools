@@ -1,6 +1,6 @@
 {
   "name": "@four-bytes/four-mcp-supertools",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "description": "Token-efficient supertools for opencode agents — patch_file via unified diff and more",
   "type": "module",
   "bin": {

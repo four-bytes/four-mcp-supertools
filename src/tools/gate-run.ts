@@ -13,7 +13,7 @@ Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) →
 
 Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test) / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected — set .supertools.json gate.steps" and the overall result is incomplete (red stamp → gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail.`,
 
   args: {
     directory: tool.schema
@@ -51,6 +51,9 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
           for (const detailLine of step.detail.split('\n').slice(-20)) {
             lines.push(`    ${detailLine}`);
           }
+        }
+        if (!step.ok && step.log) {
+          lines.push(`    log: ${step.log} (${step.logLines ?? 0} lines)`);
         }
       }
 

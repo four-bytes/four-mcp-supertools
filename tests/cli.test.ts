@@ -2,12 +2,12 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { main, USAGE } from '../src/cli';
 import { clearConfigCache } from '../src/lib/framework/config';
-import { runGate } from '../src/lib/gate';
+import { findGitDir, runGate } from '../src/lib/gate';
 
 const dirs: string[] = [];
 
@@ -165,6 +165,132 @@ describe('CLI — gate run', () => {
     expect(data.exitCode).toBe(0);
     expect(data.overall).toBe('green');
     expect(data.output).toContain('overall: green');
+    expect(data.output).not.toContain('log:');
+
+    const gitDir = (await findGitDir(dir)) as string;
+    expect(existsSync(join(gitDir, 'four-gate', 'ok.log'))).toBe(true);
+    const stamp = JSON.parse(readFileSync(join(gitDir, 'four-gate.json'), 'utf8')) as {
+      steps: Array<{ log?: string; logLines?: number }>;
+    };
+    expect(stamp.steps[0].log).toBe(join(gitDir, 'four-gate', 'ok.log'));
+    expect('logLines' in stamp.steps[0]).toBe(false);
+  });
+
+  it('prints the short tail plus the log line for a failing configured step (#196)', async () => {
+    const dir = await makeRepo();
+    const fullOutput = 'one\ntwo\nboom\n';
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({
+        gate: {
+          steps: [
+            {
+              name: 'fail',
+              command: ['sh', '-c', 'printf "one\\ntwo\\nboom\\n"; exit 1'],
+            },
+          ],
+        },
+      }),
+      'utf8'
+    );
+    clearConfigCache();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    expect(out.stderr).toBe('');
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      overall: string;
+    };
+    expect(data.command).toBe('gate run');
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.overall).toBe('red');
+    const gitDir = (await findGitDir(dir)) as string;
+    const logFile = join(gitDir, 'four-gate', 'fail.log');
+    expect(data.output.split('\n')).toContain(`    log: ${logFile} (3 lines)`);
+    expect(data.output).toContain('    one\n    two\n    boom');
+    expect(readFileSync(logFile, 'utf8')).toBe(fullOutput);
+  });
+
+  it('prints the log line even when a failed step has no output or detail (#196)', async () => {
+    const dir = await makeRepo();
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({
+        gate: { steps: [{ name: 'silent', command: ['false'] }] },
+      }),
+      'utf8'
+    );
+    clearConfigCache();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    const gitDir = (await findGitDir(dir)) as string;
+    const logFile = join(gitDir, 'four-gate', 'silent.log');
+    const data = JSON.parse(out.stdout) as { output: string };
+    const outputLines = data.output.split('\n');
+    expect(outputLines).toContain(`    log: ${logFile} (0 lines)`);
+    const logLineIndex = outputLines.indexOf(`    log: ${logFile} (0 lines)`);
+    expect(outputLines[logLineIndex - 1]).toMatch(/^ {2}silent\s+fail\s+/);
+  });
+
+  it('prints and stores the absolute worktree log path that exists as a file (#196)', async () => {
+    const repo = await makeRepo();
+    const worktree = tempDir();
+    await git(repo, ['worktree', 'add', '-q', '-b', 'wt-cli-log-test', worktree]);
+
+    const lines = Array.from({ length: 25 }, (_, i) => `noise ${i + 1}`).join('\n');
+    writeFileSync(
+      join(worktree, '.supertools.json'),
+      JSON.stringify({
+        gate: {
+          steps: [
+            {
+              name: 'noisy-step',
+              command: ['sh', '-c', `printf '${lines}\\n'; exit 1`],
+            },
+          ],
+        },
+      }),
+      'utf8'
+    );
+    clearConfigCache();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: worktree });
+
+    expect(code).toBe(1);
+    expect(out.stderr).toBe('');
+    const data = JSON.parse(out.stdout) as { output: string; overall: string };
+    expect(data.overall).toBe('red');
+
+    const match = data.output.match(/^ {4}log: (.+) \((\d+) lines\)$/m);
+    expect(match).not.toBeNull();
+    const printedPath = match?.[1] as string;
+    const printedLines = Number(match?.[2]);
+
+    expect(isAbsolute(printedPath)).toBe(true);
+    expect(existsSync(printedPath)).toBe(true);
+    expect(readFileSync(printedPath, 'utf8')).toBe(`${lines}\n`);
+    expect(printedLines).toBe(25);
+
+    const gitDir = (await findGitDir(worktree)) as string;
+    expect(printedPath).toBe(join(gitDir, 'four-gate', 'noisy-step.log'));
+    expect(printedPath.startsWith(gitDir)).toBe(true);
+    expect(printedPath.startsWith(join(worktree, '.git'))).toBe(false);
+
+    const stamp = JSON.parse(readFileSync(join(gitDir, 'four-gate.json'), 'utf8')) as {
+      steps: Array<{ log?: string }>;
+    };
+    expect(stamp.steps[0].log).toBe(printedPath);
   });
 });
 
