@@ -12937,8 +12937,19 @@ var init_detect2 = __esm(() => {
 });
 
 // src/lib/framework/config.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync2, statSync as statSync2 } from "fs";
 import { join as join3, resolve as resolve2 } from "path";
+function configFileIdentity(path) {
+  const stats = statSync2(path, { throwIfNoEntry: false });
+  if (!stats)
+    return "missing";
+  return { mtimeMs: stats.mtimeMs, size: stats.size };
+}
+function sameConfigIdentity(a, b) {
+  if (a === "missing" || b === "missing")
+    return a === b;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
 function isPlainObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -13176,9 +13187,8 @@ function parseGate(value, path) {
   }
   return { ok: true, value: { steps } };
 }
-function load(root) {
-  const path = join3(root, ".supertools.json");
-  if (!existsSync2(path)) {
+function load(root, path, identity) {
+  if (identity === "missing") {
     return { ok: true, config: defaults(), path: null };
   }
   let raw;
@@ -13224,11 +13234,13 @@ function load(root) {
 }
 function loadSupertoolsConfig(root) {
   const resolved = resolve2(root);
+  const path = join3(resolved, ".supertools.json");
+  const identity = configFileIdentity(path);
   const cached2 = cache.get(resolved);
-  if (cached2)
-    return cached2;
-  const result = load(resolved);
-  cache.set(resolved, result);
+  if (cached2 && sameConfigIdentity(cached2.identity, identity))
+    return cached2.result;
+  const result = load(resolved, path, identity);
+  cache.set(resolved, { identity, result });
   return result;
 }
 var DEFAULT_TWIG_MAX_FILES = 3000, ROOT_STRATEGIES, cache;
@@ -13634,7 +13646,7 @@ var exports_smart_edit = {};
 __export(exports_smart_edit, {
   smartEditTool: () => smartEditTool
 });
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, existsSync as existsSync3 } from "fs";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, existsSync as existsSync2 } from "fs";
 import { basename as basename2 } from "path";
 function formatDiff(filePath, oldContent, newContent) {
   const oldLines = oldContent.split(`
@@ -13739,7 +13751,7 @@ var init_smart_edit = __esm(() => {
       if (!old_string)
         throw new Error("old_string must be a non-empty string");
       logDebugEvent("smart_edit.start", { file_path, old_string: old_string.substring(0, 40) });
-      if (!existsSync3(file_path)) {
+      if (!existsSync2(file_path)) {
         throw new Error(`File not found: ${file_path}`);
       }
       const originalContent = readFileSync4(file_path, "utf-8");
@@ -13825,7 +13837,7 @@ var exports_smart_patch = {};
 __export(exports_smart_patch, {
   smartPatchTool: () => smartPatchTool
 });
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync4 } from "fs";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "fs";
 function parseSimpleDiff(patch) {
   const hunks = [];
   const lines = patch.split(`
@@ -13864,7 +13876,7 @@ var init_smart_patch = __esm(() => {
       const { file_path, patch, fuzz: fuzzRaw } = args2;
       const fuzz = fuzzRaw ?? 3;
       logDebugEvent("smart_patch.start", { file_path, patch_length: patch.length, fuzz });
-      if (!existsSync4(file_path)) {
+      if (!existsSync3(file_path)) {
         throw new Error(`File not found: ${file_path}`);
       }
       const content = readFileSync5(file_path, "utf-8");
@@ -13935,7 +13947,7 @@ var exports_batch_patch = {};
 __export(exports_batch_patch, {
   batchPatchTool: () => batchPatchTool
 });
-import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, existsSync as existsSync5, unlinkSync } from "fs";
+import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, existsSync as existsSync4, unlinkSync } from "fs";
 var batchPatchTool;
 var init_batch_patch = __esm(() => {
   init_dist();
@@ -13959,7 +13971,7 @@ var init_batch_patch = __esm(() => {
       if (args2.atomic) {
         for (const p of patches) {
           try {
-            if (existsSync5(p.file_path)) {
+            if (existsSync4(p.file_path)) {
               snapshots.set(p.file_path, readFileSync6(p.file_path, "utf-8"));
             } else {
               snapshots.set(p.file_path, null);
@@ -14014,7 +14026,7 @@ var exports_file_tree = {};
 __export(exports_file_tree, {
   fileTreeTool: () => fileTreeTool
 });
-import { readdirSync as readdirSync2, lstatSync, statSync as statSync2, existsSync as existsSync6 } from "fs";
+import { readdirSync as readdirSync2, lstatSync, statSync as statSync3, existsSync as existsSync5 } from "fs";
 import { join as join4, basename as basename3 } from "path";
 function walkDir(dir, depth, maxDepth, filter, includeHidden = false) {
   if (depth > maxDepth)
@@ -14076,12 +14088,12 @@ var init_file_tree = __esm(() => {
       const targetPath = args2.path;
       const depth = args2.depth ?? 3;
       logDebugEvent("file_tree.start", { path: targetPath, depth });
-      if (!existsSync6(targetPath)) {
+      if (!existsSync5(targetPath)) {
         throw new Error(`Path not found: ${targetPath}`);
       }
       const displayName = basename3(targetPath);
-      if (!statSync2(targetPath).isDirectory()) {
-        const stat = statSync2(targetPath);
+      if (!statSync3(targetPath).isDirectory()) {
+        const stat = statSync3(targetPath);
         const singleFile = {
           name: displayName,
           type: "file",
@@ -14105,12 +14117,12 @@ var init_file_tree = __esm(() => {
 });
 
 // src/lib/go-module.ts
-import { existsSync as existsSync7 } from "fs";
+import { existsSync as existsSync6 } from "fs";
 import { dirname, join as join5, relative as relative2, resolve as resolve3 } from "path";
 function findGoModuleRoot(filePath) {
   let dir = dirname(resolve3(filePath));
   for (;; ) {
-    if (existsSync7(join5(dir, "go.mod")))
+    if (existsSync6(join5(dir, "go.mod")))
       return dir;
     const parent = dirname(dir);
     if (parent === dir)
@@ -14129,12 +14141,12 @@ function goPackageTarget(moduleRoot, filePath) {
 var init_go_module = () => {};
 
 // src/lib/rust-module.ts
-import { existsSync as existsSync8 } from "fs";
+import { existsSync as existsSync7 } from "fs";
 import { basename as basename4, dirname as dirname2, join as join6, resolve as resolve4 } from "path";
 function findCargoRootFromDir(dir) {
   let current = resolve4(dir);
   for (;; ) {
-    if (existsSync8(join6(current, "Cargo.toml")))
+    if (existsSync7(join6(current, "Cargo.toml")))
       return current;
     const parent = dirname2(current);
     if (parent === current)
@@ -14167,11 +14179,11 @@ var init_rust_module = __esm(() => {
 });
 
 // src/lib/ts-module.ts
-import { existsSync as existsSync9, statSync as statSync3 } from "fs";
+import { existsSync as existsSync8, statSync as statSync4 } from "fs";
 import { dirname as dirname3, join as join7, resolve as resolve5 } from "path";
 function isDirectory(path) {
   try {
-    return statSync3(path).isDirectory();
+    return statSync4(path).isDirectory();
   } catch {
     return false;
   }
@@ -14180,7 +14192,7 @@ function findTsconfigRoot(filePath) {
   const abs = resolve5(filePath);
   let dir = isDirectory(abs) ? abs : dirname3(abs);
   for (;; ) {
-    if (existsSync9(join7(dir, "tsconfig.json")))
+    if (existsSync8(join7(dir, "tsconfig.json")))
       return dir;
     const parent = dirname3(dir);
     if (parent === dir)
@@ -14192,7 +14204,7 @@ function findDenoRoot(filePath) {
   const abs = resolve5(filePath);
   let dir = isDirectory(abs) ? abs : dirname3(abs);
   for (;; ) {
-    if (existsSync9(join7(dir, "deno.json")) || existsSync9(join7(dir, "deno.jsonc")))
+    if (existsSync8(join7(dir, "deno.json")) || existsSync8(join7(dir, "deno.jsonc")))
       return dir;
     const parent = dirname3(dir);
     if (parent === dir)
@@ -14212,7 +14224,7 @@ __export(exports_run_tests, {
   detectFramework: () => detectFramework,
   buildTestCommand: () => buildTestCommand
 });
-import { existsSync as existsSync10, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync9, readFileSync as readFileSync7 } from "fs";
 import { resolve as resolve6 } from "path";
 function detectFramework(directory, testFile) {
   if (testFile?.endsWith(".rs") && findCargoRoot(testFile)) {
@@ -14224,16 +14236,16 @@ function detectFramework(directory, testFile) {
   if (findDenoRoot(testFile ?? directory)) {
     return "deno";
   }
-  if (existsSync10(resolve6(directory, "composer.json"))) {
+  if (existsSync9(resolve6(directory, "composer.json"))) {
     return "phpunit";
   }
-  if (existsSync10(resolve6(directory, "go.mod"))) {
+  if (existsSync9(resolve6(directory, "go.mod"))) {
     return "go";
   }
-  if (existsSync10(resolve6(directory, "bunfig.toml")) || existsSync10(resolve6(directory, "bun.lockb"))) {
+  if (existsSync9(resolve6(directory, "bunfig.toml")) || existsSync9(resolve6(directory, "bun.lockb"))) {
     return "bun";
   }
-  if (existsSync10(resolve6(directory, "package.json"))) {
+  if (existsSync9(resolve6(directory, "package.json"))) {
     try {
       const pkg = JSON.parse(readFileSync7(resolve6(directory, "package.json"), "utf-8"));
       if (pkg.devDependencies?.vitest || pkg.dependencies?.vitest)
@@ -14531,7 +14543,7 @@ Returns structured output: pass/fail counts, failure details, execution time.`,
       const directory = args2.directory ?? ctx.directory;
       logDebugEvent("run_tests.start", { test_file, filter, framework: frameworkArg });
       try {
-        if (!existsSync10(test_file)) {
+        if (!existsSync9(test_file)) {
           return `Error: Test file not found: ${test_file}`;
         }
         const framework = frameworkArg || detectFramework(directory, test_file);
@@ -14735,7 +14747,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@four-bytes/four-mcp-supertools",
-    version: "0.22.0",
+    version: "0.22.1",
     description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
     type: "module",
     bin: {
@@ -14812,7 +14824,7 @@ __export(exports_lint_file, {
   findCargoRoot: () => findCargoRoot,
   buildLintCommand: () => buildLintCommand
 });
-import { existsSync as existsSync11 } from "fs";
+import { existsSync as existsSync10 } from "fs";
 import { basename as basename5, dirname as dirname4, extname, join as join8, relative as relative3, resolve as resolve7, sep } from "path";
 import { fileURLToPath } from "url";
 var {$ } = globalThis.Bun;
@@ -14884,7 +14896,7 @@ function buildLintCommand(linter, filePath, moduleRoot) {
       return { cmd: ["bun", "x", "eslint", filePath], timeout: 30000 };
   }
 }
-function findTscBinary(root, deps = { which: (name2) => Bun.which(name2), exists: (path) => existsSync11(path) }) {
+function findTscBinary(root, deps = { which: (name2) => Bun.which(name2), exists: (path) => existsSync10(path) }) {
   let dir = resolve7(root);
   for (;; ) {
     const bin = join8(dir, "node_modules", ".bin", "tsc");
@@ -14897,7 +14909,7 @@ function findTscBinary(root, deps = { which: (name2) => Bun.which(name2), exists
   }
   return deps.which("tsc");
 }
-function findVendorBinary(name2, startDir, deps = { exists: (path) => existsSync11(path) }) {
+function findVendorBinary(name2, startDir, deps = { exists: (path) => existsSync10(path) }) {
   let dir = resolve7(startDir);
   for (;; ) {
     const bin = join8(dir, "vendor", "bin", name2);
@@ -15160,7 +15172,7 @@ Returns structured output: error count, warning count, and formatted error list.
       const directory = args2.directory ?? ctx.directory;
       logDebugEvent("lint_file.start", { file_path, linter: linterArg });
       try {
-        if (!existsSync11(file_path)) {
+        if (!existsSync10(file_path)) {
           return `Error: File not found: ${file_path}`;
         }
         const linter = linterArg || detectLinter(file_path);
@@ -15379,11 +15391,11 @@ ${output.trim()}`;
 // src/lib/gate.ts
 import { createHash } from "crypto";
 import {
-  existsSync as existsSync12,
+  existsSync as existsSync11,
   mkdirSync,
   readdirSync as readdirSync3,
   readFileSync as readFileSync8,
-  statSync as statSync4,
+  statSync as statSync5,
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
@@ -15414,7 +15426,7 @@ function gitText(result) {
   return decoder.decode(result.stdout);
 }
 async function findGitDir(cwd) {
-  if (!existsSync12(cwd))
+  if (!existsSync11(cwd))
     return null;
   const result = await runGit(cwd, ["rev-parse", "--git-dir"]);
   if (!result.ok)
@@ -15502,7 +15514,7 @@ async function verifyStamp(cwd) {
 }
 function isFile(path) {
   try {
-    return statSync4(path).isFile();
+    return statSync5(path).isFile();
   } catch {
     return false;
   }
@@ -15813,7 +15825,7 @@ async function runGate(steps, options) {
   const results = [];
   const logDir = join9(gitDir, GATE_LOG_DIR);
   try {
-    if (existsSync12(logDir)) {
+    if (existsSync11(logDir)) {
       for (const entry of readdirSync3(logDir, { withFileTypes: true })) {
         if (entry.isFile() && entry.name.endsWith(".log")) {
           unlinkSync2(join9(logDir, entry.name));
@@ -16793,11 +16805,11 @@ var init_binary_probe = __esm(() => {
 });
 
 // src/lib/lsp-roots.ts
-import { existsSync as existsSync13, readFileSync as readFileSync10, realpathSync, statSync as statSync5 } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync10, realpathSync, statSync as statSync6 } from "fs";
 import { dirname as dirname5, join as join11, resolve as resolve9 } from "path";
 function isDirectory2(path) {
   try {
-    return statSync5(path).isDirectory();
+    return statSync6(path).isDirectory();
   } catch {
     return false;
   }
@@ -16809,7 +16821,7 @@ function nearestMarker(filePath, markers) {
   let distance = 0;
   for (;; ) {
     for (const marker of markers) {
-      if (existsSync13(join11(dir, marker)))
+      if (existsSync12(join11(dir, marker)))
         return { root: dir, marker, distance };
     }
     const parent = dirname5(dir);
@@ -16836,7 +16848,7 @@ function packageWorkspacePath(toml) {
 function nearestCargoDir(filePath) {
   let dir = dirname5(resolve9(filePath));
   for (;; ) {
-    if (existsSync13(join11(dir, "Cargo.toml")))
+    if (existsSync12(join11(dir, "Cargo.toml")))
       return dir;
     const parent = dirname5(dir);
     if (parent === dir)
@@ -16854,7 +16866,7 @@ function resolveCargoWorkspaceRoot(filePath) {
     if (workspacePath) {
       const candidate = resolve9(crateDir, workspacePath);
       const target = isDirectory2(candidate) ? candidate : dirname5(candidate);
-      if (existsSync13(join11(target, "Cargo.toml")))
+      if (existsSync12(join11(target, "Cargo.toml")))
         return target;
     }
   }
@@ -16902,7 +16914,7 @@ function findConfigRoot(filePath) {
   const fallback = dirname5(resolve9(filePath));
   let dir = fallback;
   for (;; ) {
-    if (existsSync13(join11(dir, ".supertools.json")))
+    if (existsSync12(join11(dir, ".supertools.json")))
       return dir;
     const parent = dirname5(dir);
     if (parent === dir)
@@ -21949,12 +21961,12 @@ ${JSON.stringify(symbolNames, null, 2)}`);
 });
 
 // src/lib/php-parser.ts
-import { existsSync as existsSync14 } from "fs";
+import { existsSync as existsSync13 } from "fs";
 import { dirname as dirname6, resolve as resolve12 } from "path";
 import { fileURLToPath as fileURLToPath5 } from "url";
 function firstExisting(candidates) {
   for (const candidate of candidates) {
-    if (existsSync14(candidate))
+    if (existsSync13(candidate))
       return candidate;
   }
   return null;
@@ -23365,14 +23377,14 @@ __export(exports_move_class, {
   moveClassTool: () => moveClassTool,
   moveClass: () => moveClass
 });
-import { existsSync as existsSync15, readFileSync as readFileSync11 } from "fs";
+import { existsSync as existsSync14, readFileSync as readFileSync11 } from "fs";
 import { readFile as readFilePromise5 } from "fs/promises";
 import { dirname as dirname7, isAbsolute as isAbsolute3, join as join13, relative as relative7, resolve as resolve13 } from "path";
 function findComposerJson(fromFile) {
   let dir = dirname7(resolve13(fromFile));
   for (let depth = 0;depth < 64; depth++) {
     const candidate = join13(dir, "composer.json");
-    if (existsSync15(candidate))
+    if (existsSync14(candidate))
       return candidate;
     const parent = dirname7(dir);
     if (parent === dir)
@@ -23574,7 +23586,7 @@ async function moveClass(input) {
       targetNamespace = namespaceFromComposer(absoluteSource, absoluteTarget);
       warnings.push(`Namespace '${targetNamespace}' derived from Composer PSR-4 mapping for ${absoluteTarget}`);
     }
-    if (existsSync15(absoluteTarget)) {
+    if (existsSync14(absoluteTarget)) {
       const existing = await readFilePromise5(absoluteTarget, "utf-8");
       if (existing.trim() !== "") {
         return {
@@ -23717,7 +23729,7 @@ __export(exports_change_route_path, {
   changeRoutePathTool: () => changeRoutePathTool,
   changeRoutePath: () => changeRoutePath
 });
-import { existsSync as existsSync16 } from "fs";
+import { existsSync as existsSync15 } from "fs";
 import { readFile as readFilePromise6, readdir, writeFile as writeFile2 } from "fs/promises";
 import { isAbsolute as isAbsolute4, join as join14, resolve as resolve14 } from "path";
 function isRouteAttributeName(name2) {
@@ -23870,7 +23882,7 @@ async function changeRoutePath(input, defaultDirectory) {
     let changedFiles = 0;
     for (const file2 of files) {
       try {
-        if (!existsSync16(file2))
+        if (!existsSync15(file2))
           throw new Error(`File not found: ${file2}`);
         const source = await readFilePromise6(file2, "utf-8");
         const result = await rewriteRoutePaths(source, input.oldPath, input.newPath, file2);
@@ -24455,11 +24467,11 @@ var init_rust_ssr2 = __esm(() => {
 });
 
 // src/lib/framework/detect.ts
-import { existsSync as existsSync17, statSync as statSync6 } from "fs";
+import { existsSync as existsSync16, statSync as statSync7 } from "fs";
 import { dirname as dirname8, join as join16, resolve as resolve15 } from "path";
 function isDirectory3(path) {
   try {
-    return statSync6(path).isDirectory();
+    return statSync7(path).isDirectory();
   } catch {
     return false;
   }
@@ -24467,7 +24479,7 @@ function isDirectory3(path) {
 function startDir(startPath) {
   const resolved = resolve15(startPath);
   try {
-    if (statSync6(resolved).isFile())
+    if (statSync7(resolved).isFile())
       return dirname8(resolved);
   } catch {}
   if (isDirectory3(resolved))
@@ -24478,10 +24490,10 @@ function detectFramework2(startPath) {
   let dir = startDir(startPath);
   for (;; ) {
     const composerPath = join16(dir, "composer.json");
-    if (existsSync17(composerPath)) {
+    if (existsSync16(composerPath)) {
       const composer = readComposer(dir);
       const consoleCandidate = join16(dir, "bin", "console");
-      const consolePath = existsSync17(consoleCandidate) ? consoleCandidate : null;
+      const consolePath = existsSync16(consoleCandidate) ? consoleCandidate : null;
       let framework = "none";
       if (composer) {
         if (composerHasPackage(composer, "shopware/core")) {
@@ -24510,7 +24522,7 @@ var init_detect3 = __esm(() => {
 });
 
 // src/lib/framework/console.ts
-import { existsSync as existsSync18 } from "fs";
+import { existsSync as existsSync17 } from "fs";
 import { dirname as dirname9 } from "path";
 function tail2(text, lines = TAIL_LINES2) {
   const parts2 = text.split(/\r?\n/);
@@ -24531,7 +24543,7 @@ function withTimeout(promise2, timeoutMs) {
   });
 }
 async function runConsole(consolePath, args2, options = {}) {
-  if (!consolePath || !existsSync18(consolePath)) {
+  if (!consolePath || !existsSync17(consolePath)) {
     return failure("console-unavailable", `No bin/console found at ${consolePath ?? "(none)"}`, {
       hint: "Run composer install or check the project root."
     });
@@ -24630,7 +24642,7 @@ var init_console = __esm(() => {
 });
 
 // src/lib/framework/symfony-static.ts
-import { existsSync as existsSync19, readFileSync as readFileSync13, readdirSync as readdirSync6 } from "fs";
+import { existsSync as existsSync18, readFileSync as readFileSync13, readdirSync as readdirSync6 } from "fs";
 import { join as join17, relative as relative10 } from "path";
 function isPlainObject3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -24719,11 +24731,11 @@ function serviceFiles(root) {
   const configDir = join17(root, "config");
   for (const name2 of ["services.yaml", "services.yml", "services.xml"]) {
     const path = join17(configDir, name2);
-    if (existsSync19(path))
+    if (existsSync18(path))
       files.push(path);
   }
   const nested = join17(configDir, "services");
-  if (existsSync19(nested))
+  if (existsSync18(nested))
     walkFiles(nested, /\.(ya?ml|xml)$/i, files);
   return files;
 }
@@ -25036,7 +25048,7 @@ var init_symfony_static = __esm(() => {
 });
 
 // src/lib/framework/symfony-services.ts
-import { existsSync as existsSync20 } from "fs";
+import { existsSync as existsSync19 } from "fs";
 function isPlainObject4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -25195,7 +25207,7 @@ async function lookupSymfonyServices(options) {
       hint: "Pass a service id/class, a partial id, or tag:<name>."
     };
   }
-  if (options.consolePath && existsSync20(options.consolePath)) {
+  if (options.consolePath && existsSync19(options.consolePath)) {
     const runtime = await runConsoleJson(options.consolePath, ["debug:container"], {
       cwd: options.root,
       runner: options.runner,
@@ -25281,7 +25293,7 @@ var init_symfony_service = __esm(() => {
 });
 
 // src/lib/framework/symfony-events.ts
-import { existsSync as existsSync21 } from "fs";
+import { existsSync as existsSync20 } from "fs";
 function isPlainObject5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -25399,7 +25411,7 @@ async function lookupSymfonyEvents(options) {
       hint: "Pass an event name, e.g. kernel.request."
     };
   }
-  if (options.consolePath && existsSync21(options.consolePath)) {
+  if (options.consolePath && existsSync20(options.consolePath)) {
     const runtime = await runConsoleJson(options.consolePath, ["debug:event-dispatcher"], {
       cwd: options.root,
       runner: options.runner,
@@ -25770,7 +25782,7 @@ var init_scanner = __esm(() => {
 });
 
 // src/lib/twig/resolver.ts
-import { existsSync as existsSync22, readFileSync as readFileSync14, readdirSync as readdirSync7 } from "fs";
+import { existsSync as existsSync21, readFileSync as readFileSync14, readdirSync as readdirSync7 } from "fs";
 import { isAbsolute as isAbsolute5, join as join18, resolve as resolve16 } from "path";
 function isPlainObject6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25833,7 +25845,7 @@ function readStaticTwigConfig(root) {
     join18(root, "config", "packages", "twig.yml")
   ];
   for (const path of candidates) {
-    if (!existsSync22(path))
+    if (!existsSync21(path))
       continue;
     let text;
     try {
@@ -25887,7 +25899,7 @@ function staticLoaders(root, reason) {
       }
     }
     const templates = join18(root, "templates");
-    if (existsSync22(templates))
+    if (existsSync21(templates))
       paths.push(templates);
   } catch {}
   return {
@@ -25901,7 +25913,7 @@ function staticLoaders(root, reason) {
 async function resolveLoaderPaths(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync22(consolePath)) {
+    if (consolePath && existsSync21(consolePath)) {
       const runtime = await runConsoleJson(consolePath, ["debug:twig"], {
         cwd: root,
         runner: options.runner,
@@ -25923,7 +25935,7 @@ async function resolveLoaderPaths(options) {
 }
 function vendorCandidates(root, segments) {
   const vendor = join18(root, "vendor");
-  if (!existsSync22(vendor))
+  if (!existsSync21(vendor))
     return [];
   const found = [];
   let scanned = 0;
@@ -25950,7 +25962,7 @@ function vendorCandidates(root, segments) {
       const packageDir = join18(vendorDir, packageName);
       for (const sub of ["Resources/views", "templates"]) {
         const base = join18(packageDir, ...splitSegments(sub));
-        if (!existsSync22(base))
+        if (!existsSync21(base))
           continue;
         const candidate = join18(base, ...segments);
         if (!found.includes(candidate))
@@ -25966,7 +25978,7 @@ function resolveTemplate(name2, loaders, root) {
     const resolved = resolve16(path);
     if (candidates.some((candidate) => candidate.path === resolved))
       return;
-    candidates.push({ path: resolved, kind, exists: existsSync22(resolved) });
+    candidates.push({ path: resolved, kind, exists: existsSync21(resolved) });
   };
   try {
     if (name2.startsWith("@") && name2.includes("/")) {
@@ -25986,7 +25998,7 @@ function resolveTemplate(name2, loaders, root) {
       const segments = splitSegments(name2);
       if (segments.length > 0) {
         const templatesPath = join18(root, "templates", ...segments);
-        if (existsSync22(templatesPath))
+        if (existsSync21(templatesPath))
           push(templatesPath, "loader");
         for (const loaderPath of loaders.paths)
           push(join18(loaderPath, ...segments), "loader");
@@ -26092,7 +26104,7 @@ var init_resolver = __esm(() => {
 });
 
 // src/lib/twig/blocks.ts
-import { existsSync as existsSync23, readFileSync as readFileSync15, readdirSync as readdirSync8 } from "fs";
+import { existsSync as existsSync22, readFileSync as readFileSync15, readdirSync as readdirSync8 } from "fs";
 import { join as join19, relative as relative11, resolve as resolve17 } from "path";
 function normalizeLimit4(value) {
   if (typeof value !== "number" || !Number.isFinite(value))
@@ -26142,7 +26154,7 @@ function collectTwigFiles(root, loaders) {
   for (const base of bases) {
     if (state.truncated)
       break;
-    if (existsSync23(base))
+    if (existsSync22(base))
       walkTwigFiles(base, state.paths, seen, state);
   }
   return state;
@@ -26294,7 +26306,7 @@ var init_blocks = __esm(() => {
 });
 
 // src/lib/twig/custom-tags.ts
-import { existsSync as existsSync24, readFileSync as readFileSync16, readdirSync as readdirSync9 } from "fs";
+import { existsSync as existsSync23, readFileSync as readFileSync16, readdirSync as readdirSync9 } from "fs";
 import { join as join20 } from "path";
 function normalizeMaxFiles(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -26307,7 +26319,7 @@ function shortName(value) {
   return parts2[parts2.length - 1] ?? value;
 }
 function walkPhpFiles(base, state, maxFiles) {
-  if (!existsSync24(base))
+  if (!existsSync23(base))
     return;
   let entries;
   try {
@@ -26486,7 +26498,7 @@ var init_custom_tags = __esm(() => {
 });
 
 // src/lib/shopware/plugins.ts
-import { existsSync as existsSync25, readFileSync as readFileSync17, readdirSync as readdirSync10 } from "fs";
+import { existsSync as existsSync24, readFileSync as readFileSync17, readdirSync as readdirSync10 } from "fs";
 import { isAbsolute as isAbsolute6, join as join21, resolve as resolve18 } from "path";
 function isPlainObject7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26638,7 +26650,7 @@ function xmlTag(text, tag) {
 }
 function discoverApps(root) {
   const base = join21(root, "custom", "apps");
-  if (!existsSync25(base))
+  if (!existsSync24(base))
     return { plugins: [], incomplete: false };
   const entries = sortedDirs(base);
   let incomplete = entries.truncated;
@@ -26646,7 +26658,7 @@ function discoverApps(root) {
   for (const dirName of entries.dirs) {
     const dir = join21(base, dirName);
     const manifestPath = join21(dir, "manifest.xml");
-    if (!existsSync25(manifestPath))
+    if (!existsSync24(manifestPath))
       continue;
     let text;
     try {
@@ -26673,7 +26685,7 @@ function discoverStaticPlugins(root) {
   let incomplete = false;
   for (const rel of ["custom/plugins", "custom/static-plugins"]) {
     const base = join21(root, ...rel.split("/"));
-    if (!existsSync25(base))
+    if (!existsSync24(base))
       continue;
     const entries = sortedDirs(base);
     if (entries.truncated)
@@ -26681,7 +26693,7 @@ function discoverStaticPlugins(root) {
     for (const dirName of entries.dirs) {
       const dir = join21(base, dirName);
       const composerPath = join21(dir, "composer.json");
-      if (!existsSync25(composerPath))
+      if (!existsSync24(composerPath))
         continue;
       const composer = readJsonFile(composerPath);
       if (!isPlainObject7(composer)) {
@@ -26730,7 +26742,7 @@ function resolvePluginPaths(plugins, root) {
 async function listPlugins(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync25(consolePath)) {
+    if (consolePath && existsSync24(consolePath)) {
       let lastReason;
       let invalidJsonSeen = false;
       for (const args2 of PLUGIN_COMMANDS) {
@@ -26777,7 +26789,7 @@ var init_plugins = __esm(() => {
 });
 
 // src/lib/shopware/themes.ts
-import { existsSync as existsSync26, readFileSync as readFileSync18, readdirSync as readdirSync11 } from "fs";
+import { existsSync as existsSync25, readFileSync as readFileSync18, readdirSync as readdirSync11 } from "fs";
 import { dirname as dirname10, join as join22, resolve as resolve19 } from "path";
 function isPlainObject8(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26838,7 +26850,7 @@ function discoverThemeFiles(root) {
       capped = true;
       return;
     }
-    if (!existsSync26(themePath))
+    if (!existsSync25(themePath))
       return;
     const key = resolve19(themePath);
     if (seen.has(key))
@@ -26983,7 +26995,7 @@ async function runSql(consolePath, root, runner, sql) {
 async function listThemes(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync26(consolePath)) {
+    if (consolePath && existsSync25(consolePath)) {
       const themeQuery = await runSql(consolePath, root, options.runner, THEME_SQL);
       if (!themeQuery.ok)
         return staticThemeResult(root, themeQuery.reason);
@@ -27021,7 +27033,7 @@ async function listThemes(options) {
 }
 function firstExisting2(candidates) {
   for (const candidate of candidates) {
-    if (existsSync26(candidate))
+    if (existsSync25(candidate))
       return candidate;
   }
   return null;
@@ -27678,7 +27690,7 @@ var init_twig_blocks = __esm(() => {
 });
 
 // src/lib/shopware/plugin-report.ts
-import { existsSync as existsSync27, readFileSync as readFileSync19, readdirSync as readdirSync12 } from "fs";
+import { existsSync as existsSync26, readFileSync as readFileSync19, readdirSync as readdirSync12 } from "fs";
 import { join as join23, relative as relative12, resolve as resolve20 } from "path";
 function isPlainObject9(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27756,14 +27768,14 @@ function walkFiles2(base, match, state) {
 }
 function collectFiles(base, match) {
   const state = { files: [], capped: false };
-  if (existsSync27(base))
+  if (existsSync26(base))
     walkFiles2(base, match, state);
   return state;
 }
 function isThemePlugin(path) {
   if (!path)
     return false;
-  return existsSync27(join23(path, "src", "Resources", "theme.json")) || existsSync27(join23(path, "Resources", "theme.json"));
+  return existsSync26(join23(path, "src", "Resources", "theme.json")) || existsSync26(join23(path, "Resources", "theme.json"));
 }
 function readComposerVersion(pluginPath) {
   if (!pluginPath)
@@ -28371,7 +28383,7 @@ var init_sw6_plugin = __esm(() => {
 });
 
 // src/lib/shopware/theme-report.ts
-import { existsSync as existsSync28, readFileSync as readFileSync20 } from "fs";
+import { existsSync as existsSync27, readFileSync as readFileSync20 } from "fs";
 import { isAbsolute as isAbsolute7, join as join24, relative as relative13, resolve as resolve21 } from "path";
 function isPlainObject10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28496,7 +28508,7 @@ function collectThemeAssets(list, parentChain, root) {
           entry: value,
           path: relPath2(root, abs),
           kind,
-          exists: existsSync28(abs)
+          exists: existsSync27(abs)
         });
       }
     }
@@ -47162,7 +47174,7 @@ class StdioServerTransport {
 }
 
 // src/mcp/args.ts
-import { accessSync, constants as constants2, statSync as statSync7 } from "fs";
+import { accessSync, constants as constants2, statSync as statSync8 } from "fs";
 import { resolve as resolve28 } from "path";
 
 // src/lib/modules/registry.ts
@@ -47670,7 +47682,7 @@ function parseArgs(argv) {
   }
   return { root, groups, listTools, help };
 }
-var realRootFs = { statSync: statSync7, accessSync };
+var realRootFs = { statSync: statSync8, accessSync };
 function fileSystemErrorCode(error45) {
   if (typeof error45 !== "object" || error45 === null || !("code" in error45))
     return;

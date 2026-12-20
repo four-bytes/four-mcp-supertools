@@ -379,21 +379,16 @@ describe('module registry — project .supertools.json modules', () => {
     expect(warnings.some((warning) => warning.includes('JSON'))).toBe(true);
   });
 
-  it('caches the project config per root', async () => {
+  it('reloads the project config when .supertools.json changes (#197)', async () => {
     writeJson('.supertools.json', { modules: { include: ['imagelab'] } });
     const first = await buildToolMap({ modules: ['core'] }, { directory: dir, logger: () => {} });
 
-    writeJson('.supertools.json', { modules: { include: ['termlab'] } });
+    writeJson('.supertools.json', { modules: { include: ['termlab', 'imagelab'] } });
     const second = await buildToolMap({ modules: ['core'] }, { directory: dir, logger: () => {} });
-
-    clearConfigCache();
-    const third = await buildToolMap({ modules: ['core'] }, { directory: dir, logger: () => {} });
 
     expect(Object.keys(first)).toContain('img_diff');
     expect(Object.keys(second)).toContain('img_diff');
-    expect(Object.keys(second)).not.toContain('term_run');
-    expect(Object.keys(third)).toContain('term_run');
-    expect(Object.keys(third)).not.toContain('img_diff');
+    expect(Object.keys(second)).toContain('term_run');
   });
 });
 

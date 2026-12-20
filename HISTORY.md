@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.22.1] - 2026-12-20
+
+### Fixed
+- `.supertools.json` cache validation (#197): `loadSupertoolsConfig` now stats the config file on every call (`statSync` with `throwIfNoEntry: false`) and caches the result together with the file identity (`missing` or `{ mtimeMs, size }`). The cached result is returned only while the identity is unchanged; creating, editing (`mtimeMs` or `size` change) or deleting the file reloads the config immediately in the same process without `clearConfigCache()`. When the file disappears the result is the defaults with `path: null`. `clearConfigCache()`, the error messages and the `ConfigLoadResult` shape are unchanged. Module selection (`modules.include`/`modules.exclude`) remains fixed at plugin startup because the tool set is built once; changes to `modules` still need a restart, now documented in the code and README.
+
 ## [0.22.0] - 2026-12-20
 
 ### Added

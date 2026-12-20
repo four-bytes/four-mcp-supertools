@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-mcp-supertools`
-- Package: `@four-bytes/four-mcp-supertools` v0.22.0
+- Package: `@four-bytes/four-mcp-supertools` v0.22.1
 - Build: `bun run build` → `dist/four-opencode-supertools.js`, `dist/mcp.js`, `dist/cli.js`
 - Claude Code plugin: `claude-plugin/` (bundle committed in `claude-plugin/server/`; `bun run sync:claude-plugin` / `bun run check:claude-plugin`)
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
