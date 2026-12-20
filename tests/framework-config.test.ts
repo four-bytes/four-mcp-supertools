@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearConfigCache, loadSupertoolsConfig } from '../src/lib/framework/config';
@@ -47,20 +47,48 @@ describe('loadSupertoolsConfig', () => {
     }
   });
 
-  it('caches per root until cleared', () => {
-    writeConfig('{"twig":{"tags":{"v":"one"}}}');
+  it('reloads on create, edit and delete without clearing the cache (#197)', () => {
     const first = loadSupertoolsConfig(dir);
+    expect(first.ok && first.path).toBeNull();
+    expect(first.ok && first.config.gate.steps).toEqual([]);
 
-    writeConfig('{"twig":{"tags":{"v":"two"}}}');
-    const second = loadSupertoolsConfig(dir);
+    writeConfig('{"twig":{"tags":{"v":"one"}}}');
+    const created = loadSupertoolsConfig(dir);
+    expect(created.ok && created.path).toBe(join(dir, '.supertools.json'));
+    expect(created.ok && created.config.twig.tags).toEqual({ v: 'one' });
 
-    clearConfigCache();
-    const third = loadSupertoolsConfig(dir);
+    writeConfig('{"twig":{"tags":{"v":"one-updated"}}}');
+    const edited = loadSupertoolsConfig(dir);
+    expect(edited.ok && edited.config.twig.tags).toEqual({ v: 'one-updated' });
 
-    expect(first.ok && first.config.twig.tags.v).toBe('one');
-    expect(second.ok && second.config.twig.tags.v).toBe('one');
-    expect(third.ok && third.config.twig.tags.v).toBe('two');
+    rmSync(join(dir, '.supertools.json'));
+    const deleted = loadSupertoolsConfig(dir);
+    expect(deleted.ok && deleted.path).toBeNull();
+    expect(deleted.ok && deleted.config.twig.tags).toEqual({});
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'returns defaults without throwing when the config directory is unreadable (#197)',
+    () => {
+      writeConfig('{"twig":{"tags":{"v":"one"}}}');
+      chmodSync(dir, 0o000);
+      try {
+        const result = loadSupertoolsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.path).toBeNull();
+          expect(result.config).toEqual({
+            twig: { tags: {}, discovery: { vendor: false, maxFiles: 3000 } },
+            lsp: { idleTimeoutMs: null, servers: [] },
+            modules: { include: [], exclude: [] },
+            gate: { steps: [] },
+          });
+        }
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+    }
+  );
 
   it('reports invalid JSON without throwing', () => {
     writeConfig('{not json');

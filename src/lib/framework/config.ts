@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { GateStep } from '../gate';
 import type { RootStrategy } from '../lsp-roots';
@@ -64,10 +64,33 @@ type ParseFailure = { ok: false; error: string; key?: string; path: string };
 
 const ROOT_STRATEGIES: ReadonlySet<string> = new Set(['nearest', 'cargo-workspace', 'go-work']);
 
-const cache = new Map<string, ConfigLoadResult>();
+type ConfigFileIdentity = 'missing' | { mtimeMs: number; size: number };
+
+interface ConfigCacheEntry {
+  identity: ConfigFileIdentity;
+  result: ConfigLoadResult;
+}
+
+const cache = new Map<string, ConfigCacheEntry>();
 
 export function clearConfigCache(): void {
   cache.clear();
+}
+
+function configFileIdentity(path: string): ConfigFileIdentity {
+  try {
+    const stats = statSync(path, { throwIfNoEntry: false });
+    if (!stats) return 'missing';
+    return { mtimeMs: stats.mtimeMs, size: stats.size };
+  } catch {
+    // FS errors (EACCES, ENOTDIR, ...) mean "no readable config" -> missing -> defaults.
+    return 'missing';
+  }
+}
+
+function sameConfigIdentity(a: ConfigFileIdentity, b: ConfigFileIdentity): boolean {
+  if (a === 'missing' || b === 'missing') return a === b;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -377,9 +400,8 @@ function parseGate(value: unknown, path: string): ParseOk<GateConfig> | ParseFai
   return { ok: true, value: { steps } };
 }
 
-function load(root: string): ConfigLoadResult {
-  const path = join(root, '.supertools.json');
-  if (!existsSync(path)) {
+function load(root: string, path: string, identity: ConfigFileIdentity): ConfigLoadResult {
+  if (identity === 'missing') {
     return { ok: true, config: defaults(), path: null };
   }
 
@@ -436,9 +458,11 @@ function load(root: string): ConfigLoadResult {
 
 export function loadSupertoolsConfig(root: string): ConfigLoadResult {
   const resolved = resolve(root);
+  const path = join(resolved, '.supertools.json');
+  const identity = configFileIdentity(path);
   const cached = cache.get(resolved);
-  if (cached) return cached;
-  const result = load(resolved);
-  cache.set(resolved, result);
+  if (cached && sameConfigIdentity(cached.identity, identity)) return cached.result;
+  const result = load(resolved, path, identity);
+  cache.set(resolved, { identity, result });
   return result;
 }

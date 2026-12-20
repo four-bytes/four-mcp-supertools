@@ -125,7 +125,14 @@ interface ProjectModuleSelection {
   exclude: Set<ModuleId>;
 }
 
-/** Merges `.supertools.json` `modules.include`/`modules.exclude` for every project root. */
+/**
+ * Merges `.supertools.json` `modules.include`/`modules.exclude` for every project root.
+ *
+ * Module selection is evaluated once when the plugin starts and the resulting tool
+ * set is fixed for the process lifetime: changing the `modules` section of
+ * `.supertools.json` takes effect only after a restart. Other config sections
+ * (twig, lsp, gate) are revalidated on every call.
+ */
 function projectModuleSelection(input: BuildToolsInput): ProjectModuleSelection {
   const include: ModuleId[] = [];
   const exclude = new Set<ModuleId>();
@@ -170,6 +177,12 @@ function withDependencies(ids: ModuleId[]): ModuleId[] {
   return CANONICAL_ORDER.filter((id) => active.has(id));
 }
 
+/**
+ * Resolves the active module ids once at plugin start.
+ *
+ * The tool set built from this result is fixed for the process lifetime, so a
+ * changed `.supertools.json` `modules` selection takes effect only on restart.
+ */
 export async function resolveModuleIds(
   options: Record<string, unknown> | undefined,
   input: BuildToolsInput

@@ -4,15 +4,15 @@
 > `gate_run`, `gate_verify`, `lint_file`, `run_tests` — from a bundled self-contained server.
 
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
-[![status](https://img.shields.io/badge/status-v0.22.0-yellow)](#status)
+[![status](https://img.shields.io/badge/status-v0.22.1-yellow)](#status)
 [![runtime](https://img.shields.io/badge/runtime-bun-orange)](https://bun.sh)
 
 ## Status
 
-**v0.22.0 — initial Claude Code plugin.** A manifest, one `.mcp.json` server entry
+**v0.22.1 — initial Claude Code plugin.** A manifest, one `.mcp.json` server entry
 and the server it launches. `server/` is a committed copy of the
 `four-mcp-supertools` build: `mcp.js`, the two tree-sitter wasm files and
-`server/BUNDLE.json` recording `package`, `version` (`0.22.0`), `commit`,
+`server/BUNDLE.json` recording `package`, `version` (`0.22.1`), `commit`,
 `builtAt` and a SHA-256 per bundled file. The plugin manifest's `version` equals
 `package.json`'s version.
 
@@ -39,6 +39,10 @@ bare tool names.
 | `gate_verify` | recompute the working-tree fingerprint without running the gate; reports `fresh-green`, `fresh-red`, `stale` or `missing` |
 | `lint_file` | run the auto-detected linter on one file (ESLint, tsc, Deno, PHPStan/pint, golangci-lint, cargo clippy, Ruff) and return errors/warnings |
 | `run_tests` | run one test file or the project suite (Bun, PHPUnit, Jest, Vitest, Go, Cargo, Deno) and return failures only |
+
+`.supertools.json` is revalidated on every call via `stat` (`mtimeMs` + `size`), so
+creating, editing or deleting it takes effect on the next tool call without
+reconnecting. Module selection is fixed at server startup and needs a restart.
 
 ## Permissions
 

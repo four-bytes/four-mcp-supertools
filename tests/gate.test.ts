@@ -28,6 +28,7 @@ import {
   verifyStamp,
 } from '../src/lib/gate';
 import type { GateRunner, GateStep } from '../src/lib/gate';
+import { gateRunTool } from '../src/tools/gate-run';
 import { buildLintCommand, findVendorBinary } from '../src/tools/lint-file';
 
 const dirs: string[] = [];
@@ -564,6 +565,70 @@ describe('detectGateSteps', () => {
     expect(detection.steps.map((step) => step.name)).not.toContain('tests');
     expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
   });
+});
+
+describe('gate_run config reload (#197)', () => {
+  function toolCtx(dir: string) {
+    return {
+      sessionID: 'test-session',
+      messageID: 'test-message',
+      agent: 'test-agent',
+      directory: dir,
+      worktree: dir,
+      abort: new globalThis.AbortController().signal,
+      metadata: () => ({}),
+      ask: async () => {},
+    };
+  }
+
+  it('applies create, edit and delete of .supertools.json without clearConfigCache', async () => {
+    const dir = await makeRepo();
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        scripts: { lint: 'true', typecheck: 'true', test: 'true' },
+      }),
+      'utf8'
+    );
+    writeFileSync(
+      join(dir, 'ok.test.ts'),
+      "import { expect, test } from 'bun:test';\ntest('ok', () => expect(1).toBe(1));\n",
+      'utf8'
+    );
+    const ctx = toolCtx(dir);
+
+    const autoFirst = await gateRunTool.execute({ directory: dir }, ctx);
+    expect(autoFirst).toContain('lint');
+    expect(autoFirst).toContain('typecheck');
+    expect(autoFirst).toContain('tests');
+    expect(autoFirst).not.toContain('custom');
+
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({ gate: { steps: [{ name: 'custom-one', command: ['true'] }] } }),
+      'utf8'
+    );
+    const created = await gateRunTool.execute({ directory: dir }, ctx);
+    expect(created).toContain('custom-one');
+    expect(created).not.toContain('typecheck');
+
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({
+        gate: { steps: [{ name: 'custom-two-edited', command: ['true'] }] },
+      }),
+      'utf8'
+    );
+    const edited = await gateRunTool.execute({ directory: dir }, ctx);
+    expect(edited).toContain('custom-two-edited');
+    expect(edited).not.toContain('custom-one');
+
+    rmSync(join(dir, '.supertools.json'));
+    const deleted = await gateRunTool.execute({ directory: dir }, ctx);
+    expect(deleted).toContain('typecheck');
+    expect(deleted).toContain('tests');
+    expect(deleted).not.toContain('custom');
+  }, 60_000);
 });
 
 describe('phpstan and pint vendor resolution', () => {

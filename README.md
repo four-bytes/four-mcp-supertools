@@ -262,7 +262,7 @@ PHP steps run with `XDEBUG_MODE=off`.
 {
   "version": 1,
   "tool": "gate_run",
-  "toolVersion": "0.22.0",
+  "toolVersion": "0.22.1",
   "fingerprint": "<sha256>",
   "head": "<sha|null>",
   "gatedAt": "2026-12-09T12:00:00.000Z",
@@ -991,8 +991,11 @@ To filter tools for a single agent, use opencode's own `tools` config instead of
 
 Per-project configuration for the framework tools lives in `.supertools.json` at
 the project root (the project directory or worktree). The file is optional;
-without it the tools use their defaults. It is read per project root and cached
-for the process lifetime.
+without it the tools use their defaults. It is revalidated on every call with a
+cheap `stat` (`mtimeMs` + `size`), so creating, editing or deleting the file
+takes effect on the next tool call in the same process without a restart. Module
+selection is the exception: the tool set is fixed at plugin start, so changes
+to `modules` take effect only after a restart.
 
 ```json
 {
@@ -1017,8 +1020,10 @@ for the process lifetime.
 project root only: includes are added on top of the plugin-level selection and
 excludes are removed afterwards (include first, then exclude). Dependencies of
 included modules are still resolved, and `core` cannot be removed (`gate` can be
-excluded explicitly). The file is
-read per root and cached for the process lifetime.
+excluded explicitly). The file is read per root and revalidated on every call
+(`stat` on `mtimeMs` + `size`); `modules` selection is evaluated once at plugin
+startup and stays fixed for the process lifetime, so restart to apply `modules`
+changes. Other config sections (`twig`, `lsp`, `gate`) apply on the next call.
 
 `twig.tags` maps a Twig tag name to its kind and overrides auto-detection.
 Unknown keys are ignored for forward compatibility. Invalid schemas are reported
