@@ -75,7 +75,7 @@ afterEach(() => resetLspRegistry());
 
 describe('dual V1/V2 default export', () => {
   it('exposes a V2 id + setup and the V1 server entrypoint', () => {
-    expect(supertools.id).toBe('four-opencode-supertools');
+    expect(supertools.id).toBe('four-mcp-supertools');
     expect(typeof supertools.setup).toBe('function');
     expect(typeof supertools.server).toBe('function');
   });
@@ -207,7 +207,7 @@ describe('V2 tool registration', () => {
       });
       expect(result.status).toBe(0);
 
-      const logDir = join(home, '.cache', 'opencode', 'four-opencode-supertools');
+      const logDir = join(home, '.cache', 'opencode', 'four-mcp-supertools');
       const events = readdirSync(logDir)
         .filter((file) => file.endsWith('.jsonl'))
         .flatMap((file) =>

@@ -3,7 +3,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * four-opencode-supertools CLI (#186). Commands: `gate run`, `gate verify`,
+ * four-mcp-supertools CLI (#186). Commands: `gate run`, `gate verify`,
  * `lint` and `test`. Exit codes: 0 pass, 1 failure, 2 usage error.
  */
 

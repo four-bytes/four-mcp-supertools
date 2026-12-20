@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a feature for four-opencode-supertools
+about: Suggest a feature for four-mcp-supertools
 title: "feat: "
 labels: enhancement
 assignees: ""

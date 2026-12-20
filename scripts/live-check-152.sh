@@ -5,7 +5,7 @@
 # live-check-152.sh — offline smoke check for the dual V1/V2 entrypoints.
 #
 # What it checks (built dist only, no network):
-#   - default export id "four-opencode-supertools" with `setup` + `server`;
+#   - default export id "four-mcp-supertools" with `setup` + `server`;
 #   - V1 `server()` tool-map names;
 #   - V2 `setup()` registers the exact same names and returns a cleanup;
 #   - every V2 tool input is an object schema without the `$schema` marker.
@@ -66,7 +66,7 @@ assert(Number.isInteger(expected) && expected > 0, 'EXPECTED_TOOL_COUNT is a pos
 const mod = await import(dist);
 const plugin = mod.default;
 assert(plugin && typeof plugin === 'object', 'default export is an object');
-assert(plugin.id === 'four-opencode-supertools', `default export id (got ${plugin.id})`);
+assert(plugin.id === 'four-mcp-supertools', `default export id (got ${plugin.id})`);
 assert(typeof plugin.setup === 'function', 'default export.setup is a function');
 assert(typeof plugin.server === 'function', 'default export.server is a function');
 

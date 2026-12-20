@@ -1,6 +1,6 @@
-# four-opencode-supertools
+# four-mcp-supertools
 
-[![npm](https://img.shields.io/npm/v/@four-bytes/four-opencode-supertools)](https://www.npmjs.com/package/@four-bytes/four-opencode-supertools)
+[![npm](https://img.shields.io/npm/v/@four-bytes/four-mcp-supertools)](https://www.npmjs.com/package/@four-bytes/four-mcp-supertools)
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![bun](https://img.shields.io/badge/runtime-bun-orange)](https://bun.sh)
 
@@ -17,7 +17,9 @@ always-on companions unless a project `.supertools.json` excludes `gate`.
 The package version 0.20.0 adds `@modelcontextprotocol/sdk` 1.32.2 for the MCP
 entry and exposes three build outputs: `dist/four-opencode-supertools.js`
 (opencode plugin), `dist/mcp.js` (stdio MCP server) and `dist/cli.js` (CLI). The
-repository/package/opencode entry names are unchanged.
+repository and npm package are now `four-mcp-supertools`
+(`@four-bytes/four-mcp-supertools`); the opencode plugin entry stays
+`dist/four-opencode-supertools.js`.
 
 **MCP server** (`dist/mcp.js`, JSON-RPC over stdio; stdout carries protocol only,
 diagnostics go to stderr):
@@ -884,10 +886,10 @@ Tools are grouped into modules that are selected per project. Configure them in
 `opencode.json`:
 
 ```json
-["@four-bytes/four-opencode-supertools", { "modules": "auto" }]
-["@four-bytes/four-opencode-supertools", { "modules": ["core", "lsp", "shopware"] }]
-["@four-bytes/four-opencode-supertools", { "modules": "auto", "include": ["imagelab", "termlab"] }]
-["@four-bytes/four-opencode-supertools", { "disable": ["sonar_search"] }]
+["@four-bytes/four-mcp-supertools", { "modules": "auto" }]
+["@four-bytes/four-mcp-supertools", { "modules": ["core", "lsp", "shopware"] }]
+["@four-bytes/four-mcp-supertools", { "modules": "auto", "include": ["imagelab", "termlab"] }]
+["@four-bytes/four-mcp-supertools", { "disable": ["sonar_search"] }]
 ```
 
 | Module     | Tools                                         | Auto-detected by                       |
@@ -991,7 +993,7 @@ Add to your `opencode.json`:
 
 ```json
 {
-  "plugin": ["file:///home/robby/four-opencode-supertools"]
+  "plugin": ["file:///home/robby/four-mcp-supertools"]
 }
 ```
 
@@ -1027,4 +1029,4 @@ Apache-2.0 © Four Bytes / Four Flames GmbH & Co. KG
 
 ---
 
-> If these tools save you tokens, consider leaving a ⭐ on [GitHub](https://github.com/four-bytes/four-opencode-supertools).
+> If these tools save you tokens, consider leaving a ⭐ on [GitHub](https://github.com/four-bytes/four-mcp-supertools).

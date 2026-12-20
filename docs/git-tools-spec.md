@@ -3,7 +3,7 @@
 **Handoff to:** Developer  
 **Status:** 5 stubs merged into supertools (`src/tools/curse-score.ts` etc.)  
 **Reference:** [git-archaeologist](https://github.com/SushantVerma7969/git-archaeologist) (MIT)  
-**Plugin:** `@four-bytes/four-opencode-supertools` v0.2.0 → v0.3.0  
+**Plugin:** `@four-bytes/four-mcp-supertools` v0.2.0 → v0.3.0  
 **Wave:** P14 (merged into supertools)
 
 ---
@@ -373,7 +373,7 @@ Tools 2-5 can be implemented in parallel. Only `blast_radius` depends on `implic
 
 ### Build
 ```bash
-cd ~/four-opencode-supertools
+cd ~/four-mcp-supertools
 bun run build    # bun build entry --outdir dist --target bun --format esm --external @opencode-ai/plugin
 ```
 
@@ -391,7 +391,7 @@ After all 5 tools are implemented:
 
 ### Test Strategy
 1. **Unit tests** — mock `runGit()` to return hardcoded git output strings. Test parsing, scoring, edge cases.
-2. **Integration test** — run against `~/four-opencode-supertools` itself (it has git history).
+2. **Integration test** — run against `~/four-mcp-supertools` itself (it has git history).
 3. **No live git repos in unit tests** — all git output must be mocked.
 
 ---

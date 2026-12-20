@@ -1,4 +1,4 @@
-# Contributing to four-opencode-supertools
+# Contributing to four-mcp-supertools
 
 ## Workflow
 
@@ -17,7 +17,7 @@ Every change follows: **Issue → Branch → Commit → PR → Review → Merge 
 
 ### Code
 - **Source file:** `src/four-opencode-supertools.ts` (not `src/index.ts`)
-- **npm name:** `@four-bytes/four-opencode-supertools`
+- **npm name:** `@four-bytes/four-mcp-supertools`
 - **Language:** TypeScript, strict mode, ESM
 - **Target:** Bun
 - **Format:** Prettier (single quotes, 100 width, 2 tab, semicolons)

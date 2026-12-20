@@ -1,4 +1,4 @@
-# four-opencode-supertools — Evolution Roadmap
+# four-mcp-supertools — Evolution Roadmap
 
 > ⚠️ This roadmap is aligned with the canonical meta-repo roadmap at `four-opencode-plugins/ROADMAP.md`. In case of conflict, the meta-repo takes precedence.
 >

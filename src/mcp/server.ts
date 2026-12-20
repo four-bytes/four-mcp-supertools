@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * MCP server over stdio for the four-opencode-supertools tool groups (#186).
+ * MCP server over stdio for the four-mcp-supertools tool groups (#186).
  *
  * Built on the SDK's low-level `Server` instead of `McpServer`, so each tool's
  * Zod schema is served through `toJSONSchema(…, { io: 'input' })` unchanged.

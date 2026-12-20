@@ -1,6 +1,11 @@
-# History — four-opencode-supertools
+# History — four-mcp-supertools
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
+
+## [0.20.1] - 2026-12-20
+
+### Changed
+- Repository and npm package renamed to `four-mcp-supertools` (`@four-bytes/four-mcp-supertools`); docs and install path updated to match. The opencode build entry stays `dist/four-opencode-supertools.js` (#188).
 
 ## [0.20.0] - 2026-12-20
 

@@ -6,7 +6,7 @@
 - **Language:** TypeScript strict mode
 - **Module:** ESM only (`"type": "module"`)
 - **Source:** `src/four-opencode-supertools.ts` (NOT `src/index.ts`)
-- **npm name:** `@four-bytes/four-opencode-supertools`
+- **npm name:** `@four-bytes/four-mcp-supertools`
 
 ## Code Style
 
