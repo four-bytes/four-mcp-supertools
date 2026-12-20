@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { main, USAGE } from '../src/cli';
+import { clearConfigCache } from '../src/lib/framework/config';
+import { runGate } from '../src/lib/gate';
+
+const dirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'supertools-cli-'));
+  dirs.push(dir);
+  return dir;
+}
+
+async function git(cwd: string, args: string[]): Promise<void> {
+  const proc = Bun.spawn(['git', '-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [out, err] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  const exitCode = await proc.exited;
+  if (exitCode !== 0) {
+    throw new Error(`git ${args.join(' ')} failed (${exitCode}): ${err || out}`);
+  }
+}
+
+async function makeRepo(): Promise<string> {
+  const dir = tempDir();
+  await git(dir, ['init', '-q']);
+  await git(dir, ['config', 'user.email', 'cli@test.local']);
+  await git(dir, ['config', 'user.name', 'CLI Test']);
+  writeFileSync(join(dir, 'a.txt'), 'one\n', 'utf8');
+  await git(dir, ['add', '.']);
+  await git(dir, ['commit', '-qm', 'init']);
+  return dir;
+}
+
+async function writeGreenStamp(dir: string): Promise<void> {
+  const result = await runGate([{ name: 'ok', command: ['ok'] }], {
+    cwd: dir,
+    runner: async () => ({ exitCode: 0, output: '' }),
+  });
+  expect(result.overall).toBe('green');
+}
+
+function capture() {
+  const out = { stdout: '', stderr: '' };
+  return {
+    out,
+    io: {
+      stdout: (text: string) => {
+        out.stdout += text;
+      },
+      stderr: (text: string) => {
+        out.stderr += text;
+      },
+    },
+  };
+}
+
+afterEach(() => {
+  clearConfigCache();
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('CLI — gate verify', () => {
+  it('exits 0 with valid JSON for a fresh-green stamp', async () => {
+    const dir = await makeRepo();
+    await writeGreenStamp(dir);
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'verify', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(0);
+    expect(out.stderr).toBe('');
+    expect(out.stdout.trim().split('\n')).toHaveLength(1);
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      state: string;
+      stamp: unknown;
+    };
+    expect(data.command).toBe('gate verify');
+    expect(data.ok).toBe(true);
+    expect(data.exitCode).toBe(0);
+    expect(data.state).toBe('fresh-green');
+    expect(data.stamp).not.toBeNull();
+    expect(data.output).toContain('fresh-green');
+  });
+
+  it('exits 1 with state missing when there is no stamp', async () => {
+    const dir = await makeRepo();
+
+    const { out, io } = capture();
+    const code = await main(['--json', 'gate', 'verify'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    expect(out.stderr).toBe('');
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      state: string;
+      stamp: unknown;
+    };
+    expect(data.command).toBe('gate verify');
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.state).toBe('missing');
+    expect(data.stamp).toBeNull();
+    expect(data.output).toContain('missing');
+  });
+
+  it('writes the same human text as the gate_verify tool', async () => {
+    const dir = await makeRepo();
+    await writeGreenStamp(dir);
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'verify'], io, { cwd: dir });
+
+    expect(code).toBe(0);
+    expect(out.stderr).toBe('');
+    expect(out.stdout).toContain('fresh-green');
+  });
+});
+
+describe('CLI — gate run', () => {
+  it('runs configured gate steps and reports overall green', async () => {
+    const dir = await makeRepo();
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({ gate: { steps: [{ name: 'ok', command: ['true'] }] } }),
+      'utf8'
+    );
+    clearConfigCache();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(0);
+    expect(out.stderr).toBe('');
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      overall: string;
+    };
+    expect(data.command).toBe('gate run');
+    expect(data.ok).toBe(true);
+    expect(data.exitCode).toBe(0);
+    expect(data.overall).toBe('green');
+    expect(data.output).toContain('overall: green');
+  });
+});
+
+describe('CLI — lint and test', () => {
+  it('exits 1 with JSON for a missing lint file', async () => {
+    const dir = await makeRepo();
+
+    const { out, io } = capture();
+    const code = await main(['lint', 'missing.ts', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      file: string;
+      output: string;
+    };
+    expect(data.command).toBe('lint');
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.file).toBe(resolve(dir, 'missing.ts'));
+    expect(data.output).toContain('File not found');
+  });
+
+  it('exits 1 with JSON for a missing test file', async () => {
+    const dir = await makeRepo();
+
+    const { out, io } = capture();
+    const code = await main(['test', 'missing.test.ts', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      path: string;
+      output: string;
+    };
+    expect(data.command).toBe('test');
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.path).toBe(resolve(dir, 'missing.test.ts'));
+    expect(data.output).toContain('Test file not found');
+  });
+});
+
+describe('CLI — usage', () => {
+  it('prints USAGE for --help and exits 0', async () => {
+    const { out, io } = capture();
+    const code = await main(['--help'], io);
+
+    expect(code).toBe(0);
+    expect(out.stdout).toBe(USAGE);
+    expect(out.stderr).toBe('');
+  });
+
+  it('exits 2 with stderr for usage errors and no stdout', async () => {
+    const cases = [
+      ['nope'],
+      ['gate'],
+      ['gate', 'nope'],
+      ['lint'],
+      ['lint', 'a', 'b'],
+      ['test', 'a', 'b'],
+      ['--wat'],
+    ];
+
+    for (const argv of cases) {
+      const { out, io } = capture();
+      const code = await main(argv, io);
+      expect(code).toBe(2);
+      expect(out.stdout).toBe('');
+      expect(out.stderr).toContain('Usage:');
+    }
+
+    const { out, io } = capture();
+    expect(await main(['nope'], io)).toBe(2);
+    expect(out.stderr).toContain('Unknown command: nope');
+  });
+});

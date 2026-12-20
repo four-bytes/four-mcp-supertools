@@ -3,19 +3,17 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-opencode-supertools`
-- Package: `@four-bytes/four-opencode-supertools` v0.19.0
-- Build: `bun run build` → `dist/four-opencode-supertools.js`
+- Package: `@four-bytes/four-opencode-supertools` v0.20.0
+- Build: `bun run build` → `dist/four-opencode-supertools.js`, `dist/mcp.js`, `dist/cli.js`
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
 - Lint: `bun run lint` (`eslint src/ tests/`)
 - Test: `bun test`
 
 ## Tool Stack (39 tools, grouped into modules)
-Module bundles: `core` (editing/meta/quality gate), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core); `doctrine` is reserved for a later issue. See `src/lib/modules/` and `src/modules/`.
+Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `gate_run`, `gate_verify`, `lint_file`, `run_tests`), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core); `doctrine` is reserved for a later issue. `gate` is separate from `core`; auto mode includes both, and opencode's tool set is unchanged. See `src/lib/modules/` and `src/modules/`.
 
-### File Editing (4 tools)
+### File Editing (2 tools)
 - `batch_edit` — grep→replace across N files. Saves ~80% tokens vs. grep→read→edit×N
-- `lint_file` — run linter, return errors+warnings. Auto-detects eslint/tsc (`typecheck: true`) / deno lint+check / phpstan/ruff/golangci-lint (Go: package of the file) / cargo clippy (Rust: crate of the file). phpstan/pint prefer the nearest `vendor/bin/` binary. Saves ~60% tokens
-- `run_tests` — run test file, return failures only. Auto-detects bun/phpunit/jest/vitest/go test/cargo test/deno test. Saves ~50% tokens
 - `append_file` — append/prepend text to file. Saves ~95% tokens vs. patch for simple additions
 
 ### Smart Editing (3 tools)
@@ -27,7 +25,9 @@ Module bundles: `core` (editing/meta/quality gate), `search`, `lsp`, `php` (AST)
 - `file_tree` — structured directory listing with sizes. Skips .git/node_modules/vendor by default
 - `solution_confidence` — weighted verification scoring (tests 0.5 + coverage 0.5)
 
-### Quality Gate (2 tools)
+### Quality Gate (4 tools, `gate` module)
+- `lint_file` — run linter, return errors+warnings. Auto-detects eslint/tsc (`typecheck: true`) / deno lint+check / phpstan/ruff/golangci-lint (Go: package of the file) / cargo clippy (Rust: crate of the file). phpstan/pint prefer the nearest `vendor/bin/` binary. Saves ~60% tokens
+- `run_tests` — run test file, return failures only. Auto-detects bun/phpunit/jest/vitest/go test/cargo test/deno test. Saves ~50% tokens
 - `gate_run` — run the full local gate once in order (lockfile check when `bun.lock` exists → lint → static analysis → Symfony console gate → tests), stop at the first failure and write `.git/four-gate.json` with a tree fingerprint, per-step results, overall state and tool version. `gate.steps` in `.supertools.json` replaces auto-detection; PHP steps use `XDEBUG_MODE=off`
 - `gate_verify` — never runs the gate; recomputes the fingerprint and reports `fresh-green`, `fresh-red`, `stale` or `missing`. A corrupt or absent stamp is `missing`
 
@@ -83,14 +83,19 @@ Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, image
 
 ## Architecture
 - Entry: `src/four-opencode-supertools.ts` — delegates to the module registry (`src/lib/modules/`) and registers the active tool bundles
-- Modules: `src/modules/<id>.ts` — one definition per module, tools loaded lazily via dynamic import
+- MCP entry: `src/mcp.ts` + `src/mcp/{adapter,server,args}.ts` — stdio JSON-RPC server (`SERVER_NAME` `four-mcp-supertools`); `--groups` defaults to `gate`, accepts `auto` or a comma list; `--root` mandatory in server mode; `--list-tools`/`--help`; stdout is protocol only
+- CLI: `src/cli.ts` — `gate run|verify`, `lint <file>`, `test [path]`, `--json`; exit codes 0 pass / 1 failure / 2 usage error
+- Module groups: `src/lib/modules/registry.ts` exports `KNOWN_MODULE_IDS`, `isKnownModuleId` and `buildGroupToolMap` (exact groups + `requires`, no core/gate safety net) next to `buildToolMap` (opencode selection)
+- Modules: `src/modules/<id>.ts` — one definition per module (including `gate`), tools loaded lazily via dynamic import
 - Tools: `src/tools/` — one file per tool, all use `tool()` from `@opencode-ai/plugin`
+- Build: `scripts/build.ts` — `dist/four-opencode-supertools.js` (plugin, splitting), `dist/mcp.js` and `dist/cli.js` (self-contained single files, shebang + 0755), plus wasm copies
 - Lib: `src/lib/` — diff-parse.ts, debug-logger.ts, php-parser.ts (shared tree-sitter setup), rust-ssr.ts (rust-analyzer runner, search-match location mapping, `.rs` snapshots and dry-run restore), `twig/` (tolerant Twig scanner, loader/template resolver, block chain), `shopware/` (plugin load order, theme inheritance/view chain, plugin report/lifecycle), `termlab/` (trace parser, tmux oracle, SGR screen model, width models, checksum), `imagelab/` (PNG codec, raster/colour helpers, diff/regions, compose + 5x7 label font, Sixel decoder, palette sampling, WCAG contrast, golden-snapshot detection)
 - Framework: `src/lib/framework/` — Symfony/Shopware detection, `bin/console` runner, and `.supertools.json` config
-- Tests: `tests/` — 886 tests, bun-native
+- Tests: `tests/` — bun-native, including MCP group/args/live-stdio and CLI tests (spawn `src/mcp.ts` with bun, no built dist needed)
 
 ## Dependencies
 - `@opencode-ai/plugin` 1.15.13 (exact pin)
+- `@modelcontextprotocol/sdk` 1.32.2 (exact pin; MCP entry `src/mcp.ts`)
 - `web-tree-sitter` + `tree-sitter-php` (AST tools; wasm copied into `dist/` by the build)
 - Bun runtime, ESM modules
 

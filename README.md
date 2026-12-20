@@ -6,6 +6,49 @@
 
 Token-efficient supertools for opencode agents. Each tool saves significant tokens by replacing multi-step workflows with single, optimized calls.
 
+## Tool groups, MCP server and CLI
+
+The quality-gate tools live in their own `gate` module (`gate_run`, `gate_verify`,
+`lint_file`, `run_tests`), separate from `core` (the 7 editing/meta tools). The
+opencode tool set is unchanged: `modules: "auto"` includes `gate` right after
+`core`, and explicit opencode selections keep both `core` and `gate` as
+always-on companions unless a project `.supertools.json` excludes `gate`.
+
+The package version 0.20.0 adds `@modelcontextprotocol/sdk` 1.32.2 for the MCP
+entry and exposes three build outputs: `dist/four-opencode-supertools.js`
+(opencode plugin), `dist/mcp.js` (stdio MCP server) and `dist/cli.js` (CLI). The
+repository/package/opencode entry names are unchanged.
+
+**MCP server** (`dist/mcp.js`, JSON-RPC over stdio; stdout carries protocol only,
+diagnostics go to stderr):
+
+```bash
+bun dist/mcp.js --root /path/to/project                 # groups default: gate
+bun dist/mcp.js --root /path/to/project --groups auto   # opencode auto detection
+bun dist/mcp.js --root /path/to/project --groups gate,core
+bun dist/mcp.js --root /path/to/project --list-tools    # one tool name per line
+bun dist/mcp.js --help
+```
+
+`--groups` defaults to `gate`; it accepts `auto` alone (the same module detection
+as opencode) or a comma-separated list of module ids. An unknown group is a usage
+error (exit 2). `--root` is mandatory in server mode and must be an existing
+readable directory. `--list-tools` prints one tool name per line on stdout and
+exits 0; `--help` prints usage and exits 0.
+
+**CLI** (`four-mcp-supertools` bin → `dist/cli.js`):
+
+```bash
+four-mcp-supertools gate run [--json]      # run the gate, write .git/four-gate.json
+four-mcp-supertools gate verify [--json]   # fresh-green | fresh-red | stale | missing
+four-mcp-supertools lint <file> [--json]   # auto-detected linter, errors/warnings only
+four-mcp-supertools test [path] [--json]   # one test file, or the whole project when omitted/dir
+four-mcp-supertools --help
+```
+
+Exit codes are `0` pass, `1` failure and `2` usage error. `--json` prints one
+single-line JSON object to stdout (stderr carries only errors).
+
 ## Tools
 
 The plugin registers up to **39 tools**, grouped into selectable modules (see
@@ -15,14 +58,12 @@ when a TUI is detected and 6 Image Lab tools when golden PNG snapshots are
 detected (or via explicit `"modules": ["imagelab"]`). This table mirrors the
 authoritative tool stack in [AGENTS.md](AGENTS.md).
 
-### File Editing (4)
+### File Editing (2)
 
 | Tool              | Token Savings | Description                                          |
 | ----------------- | ------------- | ---------------------------------------------------- |
 | **`batch_edit`**  | ~80%          | Search and replace across multiple files in one call |
 | **`append_file`** | ~95%          | Append or prepend text to a file                     |
-| **`lint_file`**   | ~60%          | Run linter (ESLint/tsc/Deno/PHP/Go/Rust) on a file, errors only |
-| **`run_tests`**   | ~50%          | Run a test file (Bun/Vitest/Jest/PHPUnit/Go/Cargo/Deno), failures only |
 
 ### Smart Editing (3)
 
@@ -39,12 +80,14 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 | **`file_tree`**           | Structured directory listing with sizes (skips .git/node_modules/vendor) |
 | **`solution_confidence`** | Score a fix by running the test suite + git blast-radius check directly  |
 
-### Quality Gate (2)
+### Quality Gate (4)
 
-| Tool               | Description                                                                    |
-| ------------------ | ------------------------------------------------------------------------------ |
-| **`gate_run`**     | Run the full local gate once in order, stop at the first red, write the stamp  |
-| **`gate_verify`**  | Recompute the fingerprint and report fresh-green / fresh-red / stale / missing |
+| Tool              | Token Savings | Description                                                                    |
+| ----------------- | ------------- | ------------------------------------------------------------------------------ |
+| **`gate_run`**    | —             | Run the full local gate once in order, stop at the first red, write the stamp  |
+| **`gate_verify`** | —             | Recompute the fingerprint and report fresh-green / fresh-red / stale / missing |
+| **`lint_file`**   | ~60%          | Run linter (ESLint/tsc/Deno/PHP/Go/Rust) on a file, errors only               |
+| **`run_tests`**   | ~50%          | Run a test file (Bun/Vitest/Jest/PHPUnit/Go/Cargo/Deno), failures only        |
 
 ### Search (1)
 
@@ -849,7 +892,8 @@ Tools are grouped into modules that are selected per project. Configure them in
 
 | Module     | Tools                                         | Auto-detected by                       |
 | ---------- | --------------------------------------------- | -------------------------------------- |
-| `core`     | 11 file-editing, meta and quality-gate tools  | always on                              |
+| `core`     | 7 file-editing and meta tools                 | always on                              |
+| `gate`     | `gate_run`, `gate_verify`, `lint_file`, `run_tests` | always on in auto mode; companion unless excluded |
 | `search`   | `sonar_search`                                | always on in auto mode                 |
 | `lsp`      | `file_outline`, `lsp_hover`, `lsp_references`, `lsp_code_action`, `lsp_diagnostics` | always on in auto mode |
 | `typescript` | `rename_symbol` (via LSP; tsc/Deno support lives in `lint_file`/`run_tests`) | `tsconfig.json`, `package.json`, `deno.json(c)` |
@@ -862,7 +906,7 @@ Tools are grouped into modules that are selected per project. Configure them in
 | `termlab`  | `term_run`, `trace_decode`, `trace_replay`, `cell_history`, `width_check`, `term_checksum` | TUI dependency or `examples/` (Rust/TS/Go) |
 | `imagelab` | `img_diff`, `img_sample`, `img_crop_scale`, `img_compose`, `sixel_decode`, `contrast_check` | golden PNG snapshots (`snapshots`/`golden`, `*.golden.png`) |
 
-Auto mode always starts with `core`, `search` and `lsp`, then adds `typescript`,
+Auto mode always starts with `core`, `gate`, `search` and `lsp`, then adds `typescript`,
 `php`, `go`, `rust`, `symfony`, `doctrine`, `shopware`, `termlab` and `imagelab`
 when their marker is present in the project directory or worktree. For the
 framework markers, `composer.json` means the `require` or `require-dev` section
@@ -883,8 +927,9 @@ select it explicitly via `"modules": ["imagelab"]`.
 
 Dependencies are resolved transitively: `typescript`, `go` and `rust` require
 `lsp`, `symfony` requires `php`, `doctrine` and `shopware` require `symfony`.
-`core` is always included, whatever list you pass. `disable` removes individual
-tool names after the modules are merged.
+`core` is always included, whatever list you pass; `gate` is included as an
+always-on companion too unless `.supertools.json` `modules.exclude` explicitly
+removes it. `disable` removes individual tool names after the modules are merged.
 
 `include` adds modules on top of the current selection — it works with
 `"modules": "auto"` (so auto detection stays on) and with an explicit list.
@@ -929,7 +974,8 @@ for the process lifetime.
 `modules.include` and `modules.exclude` adjust the module selection for this
 project root only: includes are added on top of the plugin-level selection and
 excludes are removed afterwards (include first, then exclude). Dependencies of
-included modules are still resolved, and `core` cannot be removed. The file is
+included modules are still resolved, and `core` cannot be removed (`gate` can be
+excluded explicitly). The file is
 read per root and cached for the process lifetime.
 
 `twig.tags` maps a Twig tag name to its kind and overrides auto-detection.
@@ -968,6 +1014,7 @@ mise run format    # Format code
 
 - Bun >= 1.0
 - opencode with plugin support
+- `@modelcontextprotocol/sdk` 1.32.2 (exact pin; runtime dependency for `./mcp`)
 
 ## Architecture
 

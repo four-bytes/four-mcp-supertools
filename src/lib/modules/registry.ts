@@ -7,6 +7,7 @@ import type { ModuleId } from './detect';
 import { detectModules } from './detect';
 import { loadSupertoolsConfig } from '../framework/config';
 import { coreModule } from '../../modules/core';
+import { gateModule } from '../../modules/gate';
 import { searchModule } from '../../modules/search';
 import { lspModule } from '../../modules/lsp';
 import { phpModule } from '../../modules/php';
@@ -44,6 +45,7 @@ export interface BuildToolsInput {
 
 const CANONICAL_ORDER: ModuleId[] = [
   'core',
+  'gate',
   'search',
   'lsp',
   'php',
@@ -57,8 +59,12 @@ const CANONICAL_ORDER: ModuleId[] = [
   'imagelab',
 ];
 
+/** All known module ids in canonical order (for argument validation / help). */
+export const KNOWN_MODULE_IDS: readonly ModuleId[] = CANONICAL_ORDER;
+
 const MODULE_DEFINITIONS: Record<ModuleId, ModuleDefinition> = {
   core: coreModule,
+  gate: gateModule,
   search: searchModule,
   lsp: lspModule,
   php: phpModule,
@@ -72,14 +78,14 @@ const MODULE_DEFINITIONS: Record<ModuleId, ModuleDefinition> = {
   imagelab: imagelabModule,
 };
 
-const KNOWN_MODULE_IDS = new Set<string>(CANONICAL_ORDER);
+const KNOWN_MODULE_ID_SET = new Set<string>(CANONICAL_ORDER);
 
-function isModuleId(value: string): value is ModuleId {
-  return KNOWN_MODULE_IDS.has(value);
+export function isKnownModuleId(value: string): value is ModuleId {
+  return KNOWN_MODULE_ID_SET.has(value);
 }
 
 function autoModules(input: BuildToolsInput): ModuleId[] {
-  return ['core', 'search', 'lsp', ...detectModules(input)];
+  return ['core', 'gate', 'search', 'lsp', ...detectModules(input)];
 }
 
 function projectRoots(input: BuildToolsInput): string[] {
@@ -105,7 +111,7 @@ function collectModules(raw: unknown, label: string, input: BuildToolsInput): Mo
 
   const ids: ModuleId[] = [];
   for (const name of raw as string[]) {
-    if (!isModuleId(name)) {
+    if (!isKnownModuleId(name)) {
       input.logger?.('warn', `Unknown module "${name}" ignored`);
     } else if (!ids.includes(name)) {
       ids.push(name);
@@ -131,14 +137,14 @@ function projectModuleSelection(input: BuildToolsInput): ProjectModuleSelection 
       continue;
     }
     for (const name of loaded.config.modules.include) {
-      if (!isModuleId(name)) {
+      if (!isKnownModuleId(name)) {
         input.logger?.('warn', `Unknown module "${name}" in ${root}/.supertools.json ignored`);
       } else if (!include.includes(name)) {
         include.push(name);
       }
     }
     for (const name of loaded.config.modules.exclude) {
-      if (!isModuleId(name)) {
+      if (!isKnownModuleId(name)) {
         input.logger?.('warn', `Unknown module "${name}" in ${root}/.supertools.json ignored`);
       } else {
         exclude.add(name);
@@ -195,8 +201,29 @@ export async function resolveModuleIds(
   // core is the safety net: it is always present, whatever the configuration.
   if (!requested.includes('core')) requested.push('core');
 
+  // gate is an always-on companion like core, but a project `.supertools.json`
+  // may explicitly exclude it. Auto mode already includes it.
+  if (!requested.includes('gate') && !project.exclude.has('gate')) requested.push('gate');
+
   const resolved = withDependencies(requested);
   return resolved.length > 0 ? resolved : ['core'];
+}
+
+async function loadModuleTools(
+  ids: ModuleId[],
+  input: BuildToolsInput
+): Promise<Record<string, ToolDefinition>> {
+  const merged: Record<string, ToolDefinition> = {};
+
+  for (const id of ids) {
+    const tools = await MODULE_DEFINITIONS[id].tools({ modules: ids, logger: input.logger });
+    // rename_symbol is registered by php/go/rust/typescript. Every one of them
+    // builds the identical tool from the same resolved module list, so the
+    // last-wins Object.assign collision is intentional and harmless.
+    Object.assign(merged, tools);
+  }
+
+  return merged;
 }
 
 export async function buildToolMap(
@@ -207,15 +234,7 @@ export async function buildToolMap(
   const roots = projectRoots(input);
   const scope = roots.length > 0 ? ` for ${roots.join(', ')}` : '';
   input.logger?.('info', `Resolved modules${scope}: ${ids.join(', ')}`);
-  const merged: Record<string, ToolDefinition> = {};
-
-  for (const id of ids) {
-    const tools = await MODULE_DEFINITIONS[id].tools({ modules: ids, logger: input.logger });
-    // rename_symbol is registered by php/go/rust/typescript. Every one of them
-    // builds the identical tool from the same resolved module list, so the
-    // last-wins Object.assign collision is intentional and harmless.
-    Object.assign(merged, tools);
-  }
+  const merged = await loadModuleTools(ids, input);
 
   const disable = options?.disable;
   if (disable !== undefined) {
@@ -233,4 +252,18 @@ export async function buildToolMap(
   }
 
   return merged;
+}
+
+/**
+ * Explicit group selection for MCP / CLI flags: exactly the requested groups
+ * plus their `requires` dependencies, with no core/gate safety net and no
+ * auto-detection or project `.supertools.json` selection.
+ */
+export async function buildGroupToolMap(
+  groups: readonly ModuleId[],
+  input: BuildToolsInput
+): Promise<Record<string, ToolDefinition>> {
+  const requested = [...new Set(groups)];
+  const ids = withDependencies(requested);
+  return loadModuleTools(ids, input);
 }

@@ -9,6 +9,7 @@ const MAX_TEXT_FILE_BYTES = 1_048_576;
 
 export type ModuleId =
   | 'core'
+  | 'gate'
   | 'search'
   | 'lsp'
   | 'typescript'
