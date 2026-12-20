@@ -15720,7 +15720,7 @@ async function detectGate(cwd, configSteps) {
   } else if (isRust) {
     steps.push({ name: "tests", command: ["cargo", "test"], cwd: dir, timeoutMs: 600000 });
     testsAdded = true;
-  } else {
+  } else if (hasBunProjectMarker(dir)) {
     const framework = detectFramework(dir);
     if (framework === "vitest") {
       steps.push({ name: "tests", command: ["bun", "x", "vitest", "run"], cwd: dir });
@@ -15728,13 +15728,13 @@ async function detectGate(cwd, configSteps) {
     } else if (framework === "jest") {
       steps.push({ name: "tests", command: ["bun", "x", "jest"], cwd: dir });
       testsAdded = true;
-    } else if (hasDenoTestFiles(dir)) {
-      steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
-      testsAdded = true;
-    } else if (hasBunProjectMarker(dir)) {
+    } else {
       steps.push({ name: "tests", command: ["bun", "test"], cwd: dir });
       testsAdded = true;
     }
+  } else if (hasDenoTestFiles(dir)) {
+    steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
+    testsAdded = true;
   }
   return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
 }
@@ -15886,7 +15886,7 @@ var init_gate_run = __esm(() => {
 
 Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
 
-Tests auto-detection: PHPUnit / deno test (deno.json(c), or a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test without deno.json(c)) / go test / cargo test / Vitest / Jest / bun test only with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test) / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
 A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only.`,
     args: {

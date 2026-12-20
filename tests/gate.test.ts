@@ -23,6 +23,9 @@ import { buildLintCommand, findVendorBinary } from '../src/tools/lint-file';
 
 const dirs: string[] = [];
 
+// Runtime-composed literal so this test file itself does not contain the Deno test-call substring.
+const denoTestCall = ['Deno', 'test('].join('.');
+
 function tempDir(prefix = 'supertools-gate-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
@@ -333,7 +336,7 @@ describe('detectGateSteps', () => {
   it('detects deno test from _test.ts files calling Deno.test without deno.json (#195)', async () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'tests'), { recursive: true });
-    writeFileSync(join(dir, 'tests', 'calc_test.ts'), "Deno.test('x', () => {});\n", 'utf8');
+    writeFileSync(join(dir, 'tests', 'calc_test.ts'), `${denoTestCall}'x', () => {});\n`, 'utf8');
 
     const detection = await detectGate(dir);
 
@@ -347,11 +350,49 @@ describe('detectGateSteps', () => {
   it('detects the Deno heuristic from nested .test.ts files (#195)', async () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'src', 'deep'), { recursive: true });
-    writeFileSync(join(dir, 'src', 'deep', 'foo.test.ts'), "Deno.test('y', () => {});\n", 'utf8');
+    writeFileSync(
+      join(dir, 'src', 'deep', 'foo.test.ts'),
+      `${denoTestCall}'y', () => {});\n`,
+      'utf8'
+    );
 
     const detection = await detectGate(dir);
     expect(detection.steps.map((step) => step.name)).toEqual(['tests']);
     expect(detection.steps[0].command).toEqual(['deno', 'test']);
+  });
+
+  it('prefers bun test over the Deno heuristic when a Bun marker is present (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'bunfig.toml'), '[test]\n', 'utf8');
+    writeFileSync(join(dir, 'calc_test.ts'), `${denoTestCall}'x', () => {});\n`, 'utf8');
+
+    const steps = await detectGateSteps(dir);
+    expect(steps.map((step) => step.name)).toEqual(['tests']);
+    expect(steps[0].command).toEqual(['bun', 'test']);
+  });
+
+  it('detects bun test for a package.json project whose test file contains a Deno test-call string (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'package.json'), '{}', 'utf8');
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    writeFileSync(join(dir, 'tests', 'ref.test.ts'), `const note = "${denoTestCall}";\n`, 'utf8');
+
+    const steps = await detectGateSteps(dir);
+    expect(steps.map((step) => step.name)).toEqual(['tests']);
+    expect(steps[0].command).toEqual(['bun', 'test']);
+    expect(steps.some((step) => step.command.includes('deno'))).toBe(false);
+  });
+
+  it('skips tests and reports incomplete for a tsconfig-only project without a Bun marker (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'tsconfig.json'), '{}', 'utf8');
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    writeFileSync(join(dir, 'tests', 'ref.test.ts'), 'test("x", () => {});\n', 'utf8');
+
+    const detection = await detectGate(dir);
+    expect(detection.steps.map((step) => step.name)).toEqual(['typecheck']);
+    expect(detection.steps[0].command).toEqual(['bun', 'x', 'tsc', '--noEmit']);
+    expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
   });
 
   it('reports tests skipped and no lint/typecheck steps for a project without markers (#195)', async () => {
@@ -374,16 +415,6 @@ describe('detectGateSteps', () => {
     const steps = await detectGateSteps(dir);
     expect(steps.map((step) => step.name)).toEqual(['tests']);
     expect(steps[0].command).toEqual(['bun', 'test']);
-  });
-
-  it('prefers the Deno heuristic over bun test when both markers are present (#195)', async () => {
-    const dir = tempDir();
-    writeFileSync(join(dir, 'bunfig.toml'), '[test]\n', 'utf8');
-    writeFileSync(join(dir, 'calc_test.ts'), "Deno.test('x', () => {});\n", 'utf8');
-
-    const steps = await detectGateSteps(dir);
-    expect(steps.map((step) => step.name)).toEqual(['tests']);
-    expect(steps[0].command).toEqual(['deno', 'test']);
   });
 
   it('reports skipped tests for a PHP project without vendor/bin/phpunit (#195)', async () => {

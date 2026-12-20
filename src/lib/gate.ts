@@ -296,9 +296,10 @@ const DENO_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'vendor', '
 const DENO_SCAN_MAX_FILES = 200;
 
 /**
- * Heuristic for projects without deno.json(c): scan the root recursively for
- * `_test.ts` / `.test.ts` files that call `Deno.test(`. Stops at the first hit
- * and inspects at most 200 candidate test files.
+ * Heuristic for projects without deno.json(c) and without a Bun/Node project
+ * marker: scan the root recursively for `_test.ts` / `.test.ts` files that call
+ * `Deno.test(`. Stops at the first hit and inspects at most 200 candidate test
+ * files.
  */
 function hasDenoTestFiles(dir: string): boolean {
   let inspected = 0;
@@ -471,7 +472,9 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
   } else if (isRust) {
     steps.push({ name: 'tests', command: ['cargo', 'test'], cwd: dir, timeoutMs: 600_000 });
     testsAdded = true;
-  } else {
+  } else if (hasBunProjectMarker(dir)) {
+    // A Bun/Node project marker is checked first and wins over the Deno
+    // test-file heuristic (#195): Vitest/Jest from package.json, else bun test.
     const framework = detectFramework(dir);
     if (framework === 'vitest') {
       steps.push({ name: 'tests', command: ['bun', 'x', 'vitest', 'run'], cwd: dir });
@@ -479,14 +482,15 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
     } else if (framework === 'jest') {
       steps.push({ name: 'tests', command: ['bun', 'x', 'jest'], cwd: dir });
       testsAdded = true;
-    } else if (hasDenoTestFiles(dir)) {
-      // Deno project without deno.json(c): a test file calling Deno.test( is enough.
-      steps.push({ name: 'tests', command: ['deno', 'test'], cwd: dir });
-      testsAdded = true;
-    } else if (hasBunProjectMarker(dir)) {
+    } else {
       steps.push({ name: 'tests', command: ['bun', 'test'], cwd: dir });
       testsAdded = true;
     }
+  } else if (hasDenoTestFiles(dir)) {
+    // Deno project without deno.json(c) or a Bun/Node marker: a test file
+    // calling Deno.test( is enough.
+    steps.push({ name: 'tests', command: ['deno', 'test'], cwd: dir });
+    testsAdded = true;
   }
 
   return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
