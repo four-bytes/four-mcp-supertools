@@ -18,8 +18,9 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
-  mkdirSync,
+  mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -29,7 +30,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 const ROOT = resolve(import.meta.dir, '..');
 const PLUGIN_DIR = join(ROOT, 'claude-plugin');
 const SERVER_DIR = join(PLUGIN_DIR, 'server');
-const MANIFEST = join(SERVER_DIR, 'BUNDLE.json');
 
 const arg = process.argv[2];
 const checkout = resolve(ROOT, arg ?? '.');
@@ -132,41 +132,100 @@ for (let index = 0; index < queue.length; index++) {
   }
 }
 
-// Short sha of the checkout HEAD at sync time. Optional: a tarball or shallow
-// copy without .git still syncs, the record then carries commit: null.
+// Short sha of the source HEAD the build ran from (working tree may be dirty).
+// Required: the check rejects commit: null, so a checkout without .git or without
+// a HEAD commit fails the sync (exit 1) instead of writing a null commit.
+// Ordering: bump versions -> run sync (records the current HEAD) -> commit code
+// + bundle; BUNDLE.commit is therefore usually the parent commit, not the
+// commit containing the bundle.
 const git = Bun.spawnSync(['git', '-C', checkout, 'rev-parse', '--short', 'HEAD'], {
   stdout: 'pipe',
   stderr: 'ignore',
 });
-const commit = git.exitCode === 0 ? git.stdout.toString().trim() || null : null;
+const commit = git.exitCode === 0 ? git.stdout.toString().trim() : '';
+if (commit.length === 0) {
+  fail(
+    `cannot resolve git HEAD in ${checkout} — the Claude plugin bundle requires a git checkout with a HEAD commit`,
+  );
+}
 
-// Replace claude-plugin/server/ contents so stale files from an older build
-// (for example a removed chunk or wasm file) never linger.
-rmSync(SERVER_DIR, { recursive: true, force: true });
-mkdirSync(SERVER_DIR, { recursive: true });
-
+// Stage the complete new bundle next to claude-plugin/server/ (same filesystem)
+// before touching the committed bundle, so stale files from an older build (for
+// example a removed chunk or wasm file) disappear only after staging succeeds.
+const builtAt = new Date(statSync(mcpSource).mtimeMs).toISOString();
+const stagingDir = mkdtempSync(join(PLUGIN_DIR, '.server-staging-'));
 const files: Record<string, { sha256: string }> = {};
 const summary: Array<{ name: string; bytes: number; sha256: string }> = [];
 
-for (const name of [...sources.keys()].sort()) {
-  const sourcePath = sources.get(name)!;
-  const targetPath = join(SERVER_DIR, name);
-  copyFileSync(sourcePath, targetPath);
-  const bytes = readFileSync(targetPath);
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  files[name] = { sha256 };
-  summary.push({ name, bytes: bytes.length, sha256 });
+try {
+  for (const name of [...sources.keys()].sort()) {
+    const sourcePath = sources.get(name)!;
+    const targetPath = join(stagingDir, name);
+    copyFileSync(sourcePath, targetPath);
+    const bytes = readFileSync(targetPath);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    files[name] = { sha256 };
+    summary.push({ name, bytes: bytes.length, sha256 });
+  }
+
+  const manifest = {
+    package: pkg.name,
+    version: pkg.version,
+    commit,
+    builtAt,
+    files,
+  };
+  writeFileSync(join(stagingDir, 'BUNDLE.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+} catch (error) {
+  rmSync(stagingDir, { recursive: true, force: true });
+  fail(
+    `staging claude-plugin/server failed (existing bundle untouched): ${
+      error instanceof Error ? error.message : String(error)
+    }`,
+  );
 }
 
-const builtAt = new Date(statSync(mcpSource).mtimeMs).toISOString();
-const manifest = {
-  package: pkg.name,
-  version: pkg.version,
-  commit,
-  builtAt,
-  files,
-};
-writeFileSync(MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`);
+// Swap the staged directory into place, keeping the old one as a backup until
+// the rename succeeds; a failed swap restores the backup.
+const backupDir = join(PLUGIN_DIR, `.server-backup-${process.pid}-${Date.now()}`);
+let backedUp = false;
+try {
+  if (existsSync(SERVER_DIR)) {
+    renameSync(SERVER_DIR, backupDir);
+    backedUp = true;
+  }
+  renameSync(stagingDir, SERVER_DIR);
+} catch (error) {
+  let restored = !backedUp;
+  if (backedUp) {
+    try {
+      if (!existsSync(SERVER_DIR)) {
+        renameSync(backupDir, SERVER_DIR);
+        restored = true;
+      }
+    } catch {
+      // Keep the backup in place for manual recovery.
+    }
+  }
+  if (!backedUp || restored) rmSync(stagingDir, { recursive: true, force: true });
+  fail(
+    `could not replace claude-plugin/server${
+      backedUp && !restored ? ` (old bundle kept at ${backupDir})` : ''
+    }: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+if (backedUp) {
+  try {
+    rmSync(backupDir, { recursive: true, force: true });
+  } catch (error) {
+    fail(
+      `new bundle is in place but removing the backup ${backupDir} failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
 
 console.log(`sync-claude-plugin: ${pkg.name} ${pkg.version}${commit ? ` @ ${commit}` : ''}`);
 console.log(`  write  claude-plugin/server/BUNDLE.json (builtAt ${builtAt})`);

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearConfigCache, loadSupertoolsConfig } from '../src/lib/framework/config';
@@ -65,6 +65,19 @@ describe('loadSupertoolsConfig', () => {
     const deleted = loadSupertoolsConfig(dir);
     expect(deleted.ok && deleted.path).toBeNull();
     expect(deleted.ok && deleted.config.twig.tags).toEqual({});
+  });
+
+  it('reloads a same-size edit when mtimeMs changes (#197, #194)', () => {
+    const path = join(dir, '.supertools.json');
+    writeFileSync(path, '{"twig":{"tags":{"v":"one"}}}', 'utf8');
+    utimesSync(path, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+    const first = loadSupertoolsConfig(dir);
+    expect(first.ok && first.config.twig.tags).toEqual({ v: 'one' });
+
+    writeFileSync(path, '{"twig":{"tags":{"v":"two"}}}', 'utf8');
+    utimesSync(path, new Date(1_700_000_060_000), new Date(1_700_000_060_000));
+    const second = loadSupertoolsConfig(dir);
+    expect(second.ok && second.config.twig.tags).toEqual({ v: 'two' });
   });
 
   it.skipIf(process.getuid?.() === 0)(

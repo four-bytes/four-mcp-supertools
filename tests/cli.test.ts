@@ -292,6 +292,67 @@ describe('CLI — gate run', () => {
     };
     expect(stamp.steps[0].log).toBe(printedPath);
   });
+
+  it('exits 1 and reports red when a failing step prints overall: green (#194)', async () => {
+    const dir = await makeRepo();
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({
+        gate: {
+          steps: [
+            {
+              name: 'liar',
+              command: ['sh', '-c', 'printf "overall: green\\n"; exit 1'],
+            },
+          ],
+        },
+      }),
+      'utf8'
+    );
+    clearConfigCache();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    const data = JSON.parse(out.stdout) as {
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      overall: string;
+    };
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.overall).toBe('red');
+    expect(data.output).toContain('    overall: green');
+    expect(data.output.split('\n').filter((line) => line === 'overall: green')).toHaveLength(0);
+  });
+
+  it('prints log not written when the log directory cannot be created (#194)', async () => {
+    const dir = await makeRepo();
+    writeFileSync(
+      join(dir, '.supertools.json'),
+      JSON.stringify({ gate: { steps: [{ name: 'fail', command: ['sh', '-c', 'exit 1'] }] } }),
+      'utf8'
+    );
+    clearConfigCache();
+    const gitDir = (await findGitDir(dir)) as string;
+    writeFileSync(join(gitDir, 'four-gate'), 'blocks the log dir\n', 'utf8');
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    const data = JSON.parse(out.stdout) as { ok: boolean; overall: string; output: string };
+    expect(data.ok).toBe(false);
+    expect(data.overall).toBe('red');
+    expect(data.output).toMatch(/^ {4}log not written: .+$/m);
+    expect(data.output).not.toContain('    log: ');
+    const stamp = JSON.parse(readFileSync(join(gitDir, 'four-gate.json'), 'utf8')) as {
+      steps: Array<{ log?: string }>;
+    };
+    expect(stamp.steps[0].log).toBeUndefined();
+  });
 });
 
 describe('CLI — gate run without a test runner', () => {

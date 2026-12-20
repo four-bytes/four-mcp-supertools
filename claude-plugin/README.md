@@ -4,15 +4,17 @@
 > `gate_run`, `gate_verify`, `lint_file`, `run_tests` — from a bundled self-contained server.
 
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
-[![status](https://img.shields.io/badge/status-v0.22.1-yellow)](#status)
+[![status](https://img.shields.io/badge/status-v0.22.2-yellow)](#status)
 [![runtime](https://img.shields.io/badge/runtime-bun-orange)](https://bun.sh)
 
 ## Status
 
-**v0.22.1 — initial Claude Code plugin.** A manifest, one `.mcp.json` server entry
-and the server it launches. `server/` is a committed copy of the
+**v0.22.2.** The Claude Code plugin was introduced in v0.21.0: a manifest, one
+`.mcp.json` server entry and the server it launches. Since then: v0.21.1 gate
+detection fixes, v0.22.0 per-step gate logs, v0.22.1 `.supertools.json` reload on
+stat changes, v0.22.2 review follow-ups. `server/` is a committed copy of the
 `four-mcp-supertools` build: `mcp.js`, the two tree-sitter wasm files and
-`server/BUNDLE.json` recording `package`, `version` (`0.22.1`), `commit`,
+`server/BUNDLE.json` recording `package`, `version` (`0.22.2`), `commit`,
 `builtAt` and a SHA-256 per bundled file. The plugin manifest's `version` equals
 `package.json`'s version.
 
@@ -38,11 +40,13 @@ bare tool names.
 | `gate_run` | run the project's full local gate once, stop at the first failure and write `.git/four-gate.json` |
 | `gate_verify` | recompute the working-tree fingerprint without running the gate; reports `fresh-green`, `fresh-red`, `stale` or `missing` |
 | `lint_file` | run the auto-detected linter on one file (ESLint, tsc, Deno, PHPStan/pint, golangci-lint, cargo clippy, Ruff) and return errors/warnings |
-| `run_tests` | run one test file or the project suite (Bun, PHPUnit, Jest, Vitest, Go, Cargo, Deno) and return failures only |
+| `run_tests` | run the one test file given in `test_file` (required; Bun, PHPUnit, Jest, Vitest, Go, Cargo, Deno) and return a pass/fail summary with failure details |
 
-`.supertools.json` is revalidated on every call via `stat` (`mtimeMs` + `size`), so
-creating, editing or deleting it takes effect on the next tool call without
-reconnecting. Module selection is fixed at server startup and needs a restart.
+`.supertools.json` is revalidated via `stat` (`mtimeMs` + `size`) on calls that
+read the config, such as `gate_run`; creating, editing or deleting it takes effect
+on the next such call without reconnecting. An edit that preserves both `mtimeMs`
+and `size` is not detected. Module selection is fixed at server startup and needs
+a restart.
 
 ## Permissions
 
@@ -88,8 +92,9 @@ bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root "${CLAUDE_PROJECT_DIR}"
 
 - **No `--groups`** — the MCP server defaults to the `gate` group and serves
   exactly the four tools above.
-- **No `timeout`** — `.mcp.json` sets no per-server timeout, so a long gate run is
-  not cut off by the client.
+- **No `timeout`** — `.mcp.json` sets no per-server timeout override. Claude Code
+  still enforces its 30-minute idle limit on MCP tool calls (see
+  [time limits on MCP tool calls](https://code.claude.com/docs/en/mcp.md#time-limits-on-mcp-tool-calls)).
 - **`--root` is mandatory** — it is the project directory whose gate steps and
   files the tools operate on.
 
@@ -104,10 +109,17 @@ bun scripts/check-claude-plugin.ts --selftest
 ```
 
 `sync-claude-plugin.ts` runs `bun run build` in the checkout (default: the repo
-root), copies `dist/mcp.js` plus its runtime files (`web-tree-sitter.wasm`,
-`tree-sitter-php.wasm`, and recursively any relative chunk imports) into
-`claude-plugin/server/`, removes stale copied files, and writes
-`server/BUNDLE.json` with the copied bytes' SHA-256 per file.
+root), stages `dist/mcp.js` plus its runtime files (`web-tree-sitter.wasm`,
+`tree-sitter-php.wasm`, and recursively any relative chunk imports) and
+`BUNDLE.json` in a temp directory, then swaps `claude-plugin/server/` atomically
+(restoring the backup on swap failure) so stale files from an older build
+disappear and a failed sync leaves the existing bundle untouched. It requires a
+git checkout with a HEAD commit (no `commit: null`).
+
+`BUNDLE.json` `commit` is the source HEAD the build ran from (the working tree
+may be dirty). Order: bump versions → run sync (records the current HEAD) →
+commit code + bundle. `BUNDLE.commit` is therefore usually the parent commit, not
+the commit containing the bundle.
 
 **Never edit a file under `claude-plugin/server/` by hand** — the next sync
 overwrites it and the gate rejects the changed hash. Fixes belong in `src/`; then
@@ -126,9 +138,10 @@ The gate verifies:
 
 - **Static:** the manifest (`four-supertools`, semver version equal to
   `package.json`, Apache-2.0, author "Four Bytes"), `.mcp.json` exactly one
-  `four-supertools` server with the launch line above, no absolute path, no
-  `--groups`, no `timeout`; `BUNDLE.json` fields, safe file names, 64-hex sha256
-  per file, matching hashes and no unlisted file in `server/`.
+  `four-supertools` server with the launch line above (args exactly the three
+  expected entries), no absolute path, no `--groups`, no `timeout`; `BUNDLE.json`
+  fields, safe file names, 64-hex sha256 per file, matching hashes and no
+  unlisted file in `server/`.
 - **Freshness:** runs `bun run build` and requires every bundled file to match the
   freshly built `dist/<file>` — a stale bundle is red.
 - **Live 1:** launches the real `${…}`-substituted `.mcp.json` command over stdio
@@ -136,9 +149,10 @@ The gate verifies:
   and exactly `gate_run`, `gate_verify`, `lint_file`, `run_tests`.
 - **Live 2:** calls `gate_verify` against an empty temporary git repo and requires
   a non-error result starting with `missing`.
-- **`--selftest`:** copies the repo three times into a temp dir and requires the
+- **`--selftest`:** copies the repo four times into a temp dir and requires the
   gate to fail on a tampered `server/mcp.js` (`bundle hash mismatch`), an absolute
-  `args[0]` (`args[0] is`), and a `--groups auto` launch (`--groups`).
+  `args[0]` (`args[0] is`), a `--groups auto` launch (`--groups`) and an extra
+  `--root` launch (`args are exactly`).
 
 The repository's own gate (`.supertools.json` in the repo root) includes
 `bun run check:claude-plugin` as the `claude-plugin` step, so a stale bundle

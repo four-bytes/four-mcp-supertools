@@ -38,6 +38,8 @@ export interface GateStepResult {
   log?: string;
   /** Line count of the full step output (tool output only; never written to the stamp). */
   logLines?: number;
+  /** Reason the step log could not be written; tool output only, stripped from the stamp. */
+  logError?: string;
 }
 
 export interface GateStamp {
@@ -305,19 +307,35 @@ export interface GateDetection {
   testsSkipped?: string;
 }
 
-const DENO_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'vendor', 'target']);
+const DENO_SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'vendor',
+  'target',
+  '.next',
+  'coverage',
+  'build',
+  '.worktrees',
+]);
 const DENO_SCAN_MAX_FILES = 200;
+const DENO_SCAN_MAX_DIRS = 500;
+const DENO_TEST_LINE = /^\s*Deno\.test\(/;
 
 /**
  * Heuristic for projects without deno.json(c) and without a Bun/Node project
- * marker: scan the root recursively for `_test.ts` / `.test.ts` files that call
- * `Deno.test(`. Stops at the first hit and inspects at most 200 candidate test
- * files.
+ * marker: scan the root recursively for `_test.ts` / `.test.ts` files with a
+ * line starting (after optional whitespace) with `Deno.test(`. Stops at the
+ * first hit; inspects at most 200 candidate test files and visits at most 500
+ * directories (each scan() invocation counts).
  */
 function hasDenoTestFiles(dir: string): boolean {
   let inspected = 0;
+  let visitedDirs = 0;
 
   function scan(current: string): boolean {
+    if (visitedDirs >= DENO_SCAN_MAX_DIRS) return false;
+    visitedDirs += 1;
     let entries: Dirent[];
     try {
       entries = readdirSync(current, { withFileTypes: true });
@@ -336,7 +354,8 @@ function hasDenoTestFiles(dir: string): boolean {
       if (!entry.name.endsWith('_test.ts') && !entry.name.endsWith('.test.ts')) continue;
       inspected += 1;
       try {
-        if (readFileSync(full, 'utf8').includes('Deno.test(')) return true;
+        const content = readFileSync(full, 'utf8');
+        if (content.split(/\r?\n/).some((line) => DENO_TEST_LINE.test(line))) return true;
       } catch {
         // An unreadable candidate does not match.
       }
@@ -500,8 +519,8 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
       testsAdded = true;
     }
   } else if (hasDenoTestFiles(dir)) {
-    // Deno project without deno.json(c) or a Bun/Node marker: a test file
-    // calling Deno.test( is enough.
+    // Deno project without deno.json(c) or a Bun/Node marker: a test file with
+    // a line starting with Deno.test( is enough.
     steps.push({ name: 'tests', command: ['deno', 'test'], cwd: dir });
     testsAdded = true;
   }
@@ -598,9 +617,9 @@ export function countLines(text: string): number {
   return parts.length;
 }
 
-/** Sanitize a step name into a single safe file name; simple names and colons stay readable. */
+/** Sanitize a step name into a single safe file name; letters, digits, `.`, `_` and `-` stay. */
 export function sanitizeStepFileName(name: string): string {
-  const safe = name.replace(/[^A-Za-z0-9._:-]/g, '_');
+  const safe = name.replace(/[^A-Za-z0-9._-]/g, '_');
   return safe.length > 0 ? safe : '_';
 }
 
@@ -609,6 +628,31 @@ export function gateLogPath(gitDir: string, stepName: string): string {
   return join(gitDir, GATE_LOG_DIR, `${sanitizeStepFileName(stepName)}.log`);
 }
 
+/**
+ * Assign a log file name per step. Unique sanitized names keep `<base>.log`;
+ * when several steps sanitize to the same base, each gets a deterministic
+ * `-<8hex>` suffix derived from the original name and its occurrence so logs
+ * never overwrite each other.
+ */
+function assignLogFileNames(steps: GateStep[]): string[] {
+  const bases = steps.map((step) => sanitizeStepFileName(step.name));
+  const counts = new Map<string, number>();
+  for (const base of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return steps.map((step, index) => {
+    const base = bases[index]!;
+    if ((counts.get(base) ?? 0) <= 1) return `${base}.log`;
+    const occurrence = (seen.get(base) ?? 0) + 1;
+    seen.set(base, occurrence);
+    const hash = createHash('sha256')
+      .update(`${step.name}\0${occurrence}`)
+      .digest('hex')
+      .slice(0, 8);
+    return `${base}-${hash}.log`;
+  });
+}
+
+/** Strip tool-only fields (logLines, logError) before writing the stamp. */
 function stampStep(step: GateStepResult): GateStepResult {
   return {
     name: step.name,
@@ -666,7 +710,10 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     // Best-effort cleanup: a failed removal never blocks the gate.
   }
 
-  for (const step of steps) {
+  const logFileNames = assignLogFileNames(steps);
+
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]!;
     const startedAt = Date.now();
     let exitCode: number | null;
     let output: string;
@@ -689,17 +736,23 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
 
     // Full combined stdout+stderr per executed step (green and red), inside the
     // resolved git dir so worktrees write to their real git directory (#196).
-    const logFile = gateLogPath(gitDir, step.name);
-    mkdirSync(logDir, { recursive: true });
-    writeFileSync(logFile, output, 'utf8');
+    // A failed log write never aborts the gate: the step still runs and records
+    // its result and stamp, without a log path, carrying logError instead.
+    const logFile = join(logDir, logFileNames[index]!);
+    let logError: string | undefined;
+    try {
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(logFile, output, 'utf8');
+    } catch (error) {
+      logError = error instanceof Error ? error.message : String(error);
+    }
 
     const stepResult: GateStepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
-      log: logFile,
-      logLines: countLines(output),
+      ...(logError === undefined ? { log: logFile, logLines: countLines(output) } : { logError }),
       // A hinted detail keeps one tail line for the hint, so gate_run's 20-line
       // view never cuts the hint off (#163).
       ...(ok
