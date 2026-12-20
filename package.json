@@ -1,13 +1,18 @@
 {
   "name": "@four-bytes/four-opencode-supertools",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "Token-efficient supertools for opencode agents — patch_file via unified diff and more",
   "type": "module",
+  "bin": {
+    "four-mcp-supertools": "./dist/cli.js"
+  },
   "exports": {
     "./server": {
       "types": "./dist/four-opencode-supertools.d.ts",
       "import": "./dist/four-opencode-supertools.js"
-    }
+    },
+    "./mcp": "./dist/mcp.js",
+    "./cli": "./dist/cli.js"
   },
   "files": [
     "dist"
@@ -24,13 +29,14 @@
   "scripts": {
     "postinstall": "bun run build",
     "clean": "rm -rf dist",
-    "build": "bun run clean && bun build ./src/four-opencode-supertools.ts --outdir dist --target bun --format esm --splitting && cp node_modules/web-tree-sitter/web-tree-sitter.wasm dist/ && cp node_modules/tree-sitter-php/tree-sitter-php.wasm dist/",
+    "build": "bun run clean && bun run scripts/build.ts",
     "test": "bun test",
     "lint": "eslint src/ tests/",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.17.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opencode-ai/plugin": "1.15.13",
     "@opencode/plugin": "2.4.3",
     "tree-sitter-php": "^0.24.2",

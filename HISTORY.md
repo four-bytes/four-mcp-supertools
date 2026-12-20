@@ -2,7 +2,16 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.20.0] - 2026-12-20
+
+### Added
+- MCP entry `src/mcp.ts` with `src/mcp/{args,adapter,server}.ts`: stdio JSON-RPC server `four-mcp-supertools` built on the SDK's low-level `Server`. `--groups` defaults to `gate` and accepts `auto` (same detection/config as opencode) or a comma-separated module list; unknown groups exit 2. `--root` is mandatory in server mode; `--list-tools` prints one tool name per line; `--help` prints usage. The in-repo adapter shares the tools' `@opencode-ai/plugin` zod instance and serves the existing V2 JSON schemas unchanged. stdout carries protocol only; diagnostics go to stderr.
+- CLI `src/cli.ts`: `gate run`, `gate verify`, `lint <file>`, `test [path]`, exit codes 0 pass / 1 failure / 2 usage error, and global `--json` for a single-line JSON result.
+- New `gate` module (`gate_run`, `gate_verify`, `lint_file`, `run_tests`) split out of `core`; `core` now registers the 7 editing/meta tools. `registry.ts` exports `KNOWN_MODULE_IDS`, `isKnownModuleId` and `buildGroupToolMap` (exact groups plus `requires`, no core/gate safety net). Auto mode starts with `core`, `gate`, `search`, `lsp`; explicit opencode selections keep `gate` as an always-on companion unless `.supertools.json` `modules.exclude` removes it — existing opencode tool sets are unchanged.
+- `scripts/build.ts` builds `dist/four-opencode-supertools.js` (plugin, splitting), `dist/mcp.js` and `dist/cli.js` (self-contained single files, shebang preserved, chmod 0755) and copies the tree-sitter wasm files. `package.json` adds `bin.four-mcp-supertools`, `exports` for `./mcp` and `./cli`, and the build script.
+- Dependency `@modelcontextprotocol/sdk` 1.32.2 (exact pin, same as four-opencode-git); no direct zod dependency (one zod instance via `@opencode-ai/plugin`).
+- Tests for auto tool-set parity (TypeScript/PHP/Go fixtures), explicit group maps, MCP args/root validation, live stdio initialize/list/call, and CLI JSON/exit-code paths.
+- Frozen contract kept: no tool names, argument schemas or output text changes; `.git/four-gate.json` stamp format and `gate_verify` states unchanged; no repo/package/opencode entry rename. Tool count remains 39 and auto tool sets are unchanged.
 
 ### Fixed
 - `scripts/live-check-152.sh` derives the expected tool count from a single `EXPECTED_TOOL_COUNT` constant instead of pinning 19 in both the V1 and the V2 assertion; the checklist prose interpolates the same constant (#152).
