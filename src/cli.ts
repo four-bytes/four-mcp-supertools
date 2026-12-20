@@ -223,7 +223,7 @@ async function executeCommand(command: ParsedCommand, cwd: string): Promise<Comm
     case 'gate run': {
       const output = toolText(await gateRunTool.execute({}, ctx));
       const ok = output.includes('overall: green') && !output.includes('Error:');
-      const overallMatch = output.match(/overall: (green|red)/);
+      const overallMatch = output.match(/overall: (green|red|incomplete)/);
       const overall = overallMatch ? overallMatch[1] : 'red';
       return { command: 'gate run', exitCode: ok ? 0 : 1, output, extra: { overall } };
     }

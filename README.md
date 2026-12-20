@@ -60,7 +60,7 @@ four tools over stdio, from a committed self-contained server bundle.
 
 | Tool | Use |
 | --- | --- |
-| `gate_run` | run the project's full local gate once, stop at the first red, write the stamp |
+| `gate_run` | run the project's full local gate once, stop at the first red, write the stamp (`incomplete` when no test runner is detected) |
 | `gate_verify` | compare the working tree with the stamp: `fresh-green` / `fresh-red` / `stale` / `missing` |
 | `lint_file` | run the auto-detected linter on a file (errors/warnings only) |
 | `run_tests` | run a test file or the project suite (failures only) |
@@ -116,7 +116,7 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 
 | Tool              | Token Savings | Description                                                                    |
 | ----------------- | ------------- | ------------------------------------------------------------------------------ |
-| **`gate_run`**    | —             | Run the full local gate once in order, stop at the first red, write the stamp  |
+| **`gate_run`**    | —             | Run the full local gate once in order, stop at the first red, write the stamp; `incomplete` when no test runner is detected |
 | **`gate_verify`** | —             | Recompute the fingerprint and report fresh-green / fresh-red / stale / missing |
 | **`lint_file`**   | ~60%          | Run linter (ESLint/tsc/Deno/PHP/Go/Rust) on a file, errors only               |
 | **`run_tests`**   | ~50%          | Run a test file (Bun/Vitest/Jest/PHPUnit/Go/Cargo/Deno), failures only        |
@@ -243,12 +243,16 @@ Run the project's full local quality gate once and write the result to `.git/fou
 2. **static analysis** — PHP + `vendor/bin/phpstan` → `php vendor/bin/phpstan analyse --no-progress`; TS `scripts.typecheck` → `bun run typecheck`, else tsconfig → `bun x tsc --noEmit`; Deno → `deno check <export entry>`; Go → `go build ./...` + `golangci-lint run ./...` (when installed); Rust → `cargo clippy --all-targets`.
 3. **framework gate** — only when `bin/console` exists: `cache:clear`, `lint:container`, `lint:yaml`, `lint:twig`, `lint:xliff`, skipping commands the console does not list.
 4. **tests** — PHPUnit / `deno test` / `go test ./...` / `cargo test` / Vitest / Jest / `bun test`.
+   - `deno test` is chosen when `deno.json`/`deno.jsonc` exists. For a project without one, the Deno test-file heuristic applies only when no Bun/Node project marker exists: a recursive scan (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`, at most 200 `_test.ts`/`.test.ts` files) finds `Deno.test(`. A Bun/Node marker is checked first and wins over the heuristic.
+   - `bun test` is the fallback only when a Bun/Node marker exists in the project root: `package.json`, `bun.lock`, `bun.lockb` or `bunfig.toml`. Vitest/Jest packages in `package.json` keep their `bun x vitest run` / `bun x jest` commands. A TS project with `tsconfig.json` but no Bun/Node marker gets no `bun test` fallback (no tests step, red/incomplete unless tests are configured).
+   - **No test runner detected:** no tests step runs. `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp, so `gate_verify` reports `fresh-red` until tests are configured. The CLI exits 1.
+   - A non-empty `.supertools.json` `gate.steps` replaces auto-detection completely: no skipped-tests marker, and the gate is green when the configured steps pass (even without a tests step).
 
 PHP steps run with `XDEBUG_MODE=off`.
 
 **Parameters:** `directory` (optional) — project directory, defaults to the tool context.
 
-**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), failure details only (tail ≤ 20 lines), then overall, stamp path and fingerprint prefix.
+**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines), then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
 
 **Stamp:** `.git/four-gate.json`
 
