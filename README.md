@@ -252,7 +252,9 @@ PHP steps run with `XDEBUG_MODE=off`.
 
 **Parameters:** `directory` (optional) — project directory, defaults to the tool context.
 
-**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines), then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected, failure details only (tail ≤ 20 lines) plus one `    log: .git/four-gate/<step>.log (N lines)` line for a failed step, then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+
+**Logs:** each executed step's complete combined stdout+stderr is written to `.git/four-gate/<step>.log` inside the resolved git directory (so in a worktree it lands under the real git dir, e.g. `.git/worktrees/<name>/four-gate/<step>.log`), overwritten on every run, green steps included. Step names are sanitized to a safe file name (letters, digits, `.`, `_`, `:`, `-` are kept; other characters become `_`). `N` counts the lines of the full output (`''` → 0, a single trailing newline adds no line, CRLF is normalized). The failure detail stays the short tail.
 
 **Stamp:** `.git/four-gate.json`
 
@@ -260,14 +262,18 @@ PHP steps run with `XDEBUG_MODE=off`.
 {
   "version": 1,
   "tool": "gate_run",
-  "toolVersion": "0.18.0",
+  "toolVersion": "0.22.0",
   "fingerprint": "<sha256>",
   "head": "<sha|null>",
   "gatedAt": "2026-12-09T12:00:00.000Z",
   "overall": "green",
-  "steps": [{ "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0 }]
+  "steps": [
+    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "log": ".git/four-gate/lint.log" }
+  ]
 }
 ```
+
+Each executed step carries an optional relative `log` path (green and red steps); line counts are not stored in the stamp. The stamp schema and `gate_verify` are unchanged.
 
 The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untracked, non-ignored file (path + bytes), so any edit or new file invalidates it.
 

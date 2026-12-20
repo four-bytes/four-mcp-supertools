@@ -4,15 +4,15 @@
 > `gate_run`, `gate_verify`, `lint_file`, `run_tests` — from a bundled self-contained server.
 
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
-[![status](https://img.shields.io/badge/status-v0.21.1-yellow)](#status)
+[![status](https://img.shields.io/badge/status-v0.22.0-yellow)](#status)
 [![runtime](https://img.shields.io/badge/runtime-bun-orange)](https://bun.sh)
 
 ## Status
 
-**v0.21.1 — initial Claude Code plugin.** A manifest, one `.mcp.json` server entry
+**v0.22.0 — initial Claude Code plugin.** A manifest, one `.mcp.json` server entry
 and the server it launches. `server/` is a committed copy of the
 `four-mcp-supertools` build: `mcp.js`, the two tree-sitter wasm files and
-`server/BUNDLE.json` recording `package`, `version` (`0.21.1`), `commit`,
+`server/BUNDLE.json` recording `package`, `version` (`0.22.0`), `commit`,
 `builtAt` and a SHA-256 per bundled file. The plugin manifest's `version` equals
 `package.json`'s version.
 

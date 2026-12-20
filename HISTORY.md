@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.22.0] - 2026-12-20
+
+### Added
+- `gate_run` per-step full logs (#196): every executed gate step (green and red) writes its complete combined stdout+stderr to `<gitDir>/four-gate/<step>.log`, overwritten on every run. The log directory lives inside the resolved git dir (`findGitDir`, so worktrees write under `.git/worktrees/<name>/four-gate/` when `.git` is a file) and `<gitDir>/four-gate` is created recursively. Step names are sanitized to a single safe file name (letters, digits, `.`, `_`, `:`, `-` kept; other characters replaced with `_`). The failure result keeps the existing short tail (`TAIL_LINES` unchanged) and the failure detail does not carry the log path; the `gate_run` tool output adds one line after a failed step's detail lines: `    log: .git/four-gate/<step>.log (N lines)` (also when the step has no detail). Green steps produce no extra output line. `N` is the line count of the full output (`''` → 0, CRLF normalized to LF, a single trailing newline adds no line). The stamp `.git/four-gate.json` gains an optional relative `log` path per executed step (green and red); line counts are stripped before writing, and `gate_verify` and stamp validation are unchanged.
+
 ## [0.21.1] - 2026-12-20
 
 ### Fixed

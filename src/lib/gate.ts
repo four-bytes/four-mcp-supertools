@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import packageJson from '../../package.json';
@@ -26,6 +26,10 @@ export interface GateStepResult {
   durationMs: number;
   exitCode: number | null;
   detail?: string;
+  /** Relative path (`.git/four-gate/<step>.log`) of the full step output log. */
+  log?: string;
+  /** Line count of the full step output (tool output only; never written to the stamp). */
+  logLines?: number;
 }
 
 export interface GateStamp {
@@ -46,6 +50,7 @@ export const GATE_TOOL_VERSION: string = packageJson.version;
 
 export const GATE_TOOL_NAME = 'gate_run';
 export const GATE_STAMP_FILE = 'four-gate.json';
+export const GATE_LOG_DIR = 'four-gate';
 
 const DEFAULT_STEP_TIMEOUT_MS = 600_000;
 const TAIL_LINES = 20;
@@ -577,6 +582,36 @@ function tail(text: string, lines = TAIL_LINES): string {
   return parts.slice(-lines).join('\n');
 }
 
+/** Number of lines in a full step output; a single trailing newline adds no line. */
+export function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  const parts = text.replace(/\r\n/g, '\n').split('\n');
+  if (parts[parts.length - 1] === '') parts.pop();
+  return parts.length;
+}
+
+/** Sanitize a step name into a single safe file name; simple names and colons stay readable. */
+export function sanitizeStepFileName(name: string): string {
+  const safe = name.replace(/[^A-Za-z0-9._:-]/g, '_');
+  return safe.length > 0 ? safe : '_';
+}
+
+/** Relative log path shown in tool output and stored in the stamp (always forward slashes). */
+export function gateLogRelativePath(stepName: string): string {
+  return `.git/${GATE_LOG_DIR}/${sanitizeStepFileName(stepName)}.log`;
+}
+
+function stampStep(step: GateStepResult): GateStepResult {
+  return {
+    name: step.name,
+    ok: step.ok,
+    durationMs: step.durationMs,
+    exitCode: step.exitCode,
+    ...(step.detail !== undefined ? { detail: step.detail } : {}),
+    ...(step.log !== undefined ? { log: step.log } : {}),
+  };
+}
+
 export async function runGate(steps: GateStep[], options: GateRunOptions): Promise<GateRunResult> {
   const gitDir = await findGitDir(options.cwd);
   if (!gitDir) {
@@ -608,6 +643,7 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
 
   const runner = options.runner ?? defaultGateRunner;
   const results: GateStepResult[] = [];
+  const logDir = join(gitDir, GATE_LOG_DIR);
 
   for (const step of steps) {
     const startedAt = Date.now();
@@ -629,11 +665,20 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
 
     const durationMs = Date.now() - startedAt;
     const ok = exitCode === 0;
+
+    // Full combined stdout+stderr per executed step (green and red), inside the
+    // resolved git dir so worktrees write to their real git directory (#196).
+    const safeName = sanitizeStepFileName(step.name);
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(join(logDir, `${safeName}.log`), output, 'utf8');
+
     const stepResult: GateStepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
+      log: gateLogRelativePath(step.name),
+      logLines: countLines(output),
       // A hinted detail keeps one tail line for the hint, so gate_run's 20-line
       // view never cuts the hint off (#163).
       ...(ok
@@ -661,7 +706,7 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     head,
     gatedAt: (options.now ?? (() => new Date()))().toISOString(),
     overall: overall === 'green' ? 'green' : 'red',
-    steps: results,
+    steps: results.map(stampStep),
   };
 
   const testsSkipped =

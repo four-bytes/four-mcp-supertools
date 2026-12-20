@@ -14735,7 +14735,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@four-bytes/four-mcp-supertools",
-    version: "0.21.1",
+    version: "0.22.0",
     description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
     type: "module",
     bin: {
@@ -15378,7 +15378,7 @@ ${output.trim()}`;
 
 // src/lib/gate.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync12, readdirSync as readdirSync3, readFileSync as readFileSync8, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
+import { existsSync as existsSync12, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync8, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
 import { join as join9, resolve as resolve8 } from "path";
 async function runGit(cwd, args2) {
   try {
@@ -15747,6 +15747,33 @@ function tail(text, lines = TAIL_LINES) {
   return parts2.slice(-lines).join(`
 `);
 }
+function countLines(text) {
+  if (text.length === 0)
+    return 0;
+  const parts2 = text.replace(/\r\n/g, `
+`).split(`
+`);
+  if (parts2[parts2.length - 1] === "")
+    parts2.pop();
+  return parts2.length;
+}
+function sanitizeStepFileName(name2) {
+  const safe = name2.replace(/[^A-Za-z0-9._:-]/g, "_");
+  return safe.length > 0 ? safe : "_";
+}
+function gateLogRelativePath(stepName) {
+  return `.git/${GATE_LOG_DIR}/${sanitizeStepFileName(stepName)}.log`;
+}
+function stampStep(step) {
+  return {
+    name: step.name,
+    ok: step.ok,
+    durationMs: step.durationMs,
+    exitCode: step.exitCode,
+    ...step.detail !== undefined ? { detail: step.detail } : {},
+    ...step.log !== undefined ? { log: step.log } : {}
+  };
+}
 async function runGate(steps, options) {
   const gitDir = await findGitDir(options.cwd);
   if (!gitDir) {
@@ -15776,6 +15803,7 @@ async function runGate(steps, options) {
   }
   const runner = options.runner ?? defaultGateRunner;
   const results = [];
+  const logDir = join9(gitDir, GATE_LOG_DIR);
   for (const step of steps) {
     const startedAt = Date.now();
     let exitCode;
@@ -15794,11 +15822,16 @@ async function runGate(steps, options) {
     }
     const durationMs = Date.now() - startedAt;
     const ok = exitCode === 0;
+    const safeName = sanitizeStepFileName(step.name);
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync5(join9(logDir, `${safeName}.log`), output, "utf8");
     const stepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
+      log: gateLogRelativePath(step.name),
+      logLines: countLines(output),
       ...ok ? {} : { detail: step.hint ? `${step.hint}
 ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     };
@@ -15816,7 +15849,7 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     head,
     gatedAt: (options.now ?? (() => new Date))().toISOString(),
     overall: overall === "green" ? "green" : "red",
-    steps: results
+    steps: results.map(stampStep)
   };
   const testsSkipped = options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
   try {
@@ -15833,7 +15866,7 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
   }
   return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
 }
-var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, defaultGateRunner = async (command, options) => {
+var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, defaultGateRunner = async (command, options) => {
   const proc = Bun.spawn(command, {
     cwd: options.cwd,
     env: options.env,
@@ -15888,7 +15921,7 @@ Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2
 
 Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test) / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to .git/four-gate/<step>.log inside the resolved git directory (overwritten on every run, green steps included); a failed step prints one extra line "    log: .git/four-gate/<step>.log (N lines)" after its tail detail.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
     },
@@ -15917,6 +15950,9 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
 `).slice(-20)) {
               lines.push(`    ${detailLine}`);
             }
+          }
+          if (!step.ok && step.log) {
+            lines.push(`    log: ${step.log} (${step.logLines ?? 0} lines)`);
           }
         }
         if (result.testsSkipped) {
@@ -17635,7 +17671,7 @@ function normalizeLimit(value) {
     return MAX_OUTLINE_LINES;
   return Math.floor(value);
 }
-function countLines(text) {
+function countLines2(text) {
   const withoutTrailingNewline = text.endsWith(`
 `) ? text.slice(0, -1) : text;
   if (withoutTrailingNewline === "")
@@ -17692,7 +17728,7 @@ async function buildOutlineFile(rawPath, baseDir, maxDepth) {
   } catch {
     return { path: displayPath2, lineCount: 0, symbols: [], regexFallback: false };
   }
-  const lineCount = countLines(text);
+  const lineCount = countLines2(text);
   let symbols = await tryLspOutline(absPath, text, maxDepth, baseDir);
   let regexFallback = false;
   if (symbols.length === 0) {
@@ -17878,15 +17914,15 @@ function assertNoOverlaps(edits) {
     }
   }
 }
-function countLines2(content) {
+function countLines3(content) {
   if (content.length === 0)
     return 0;
   return content.split(`
 `).length;
 }
 function summarize(path, oldContent, newContent, editCount) {
-  const oldLines = countLines2(oldContent);
-  const newLines = countLines2(newContent);
+  const oldLines = countLines3(oldContent);
+  const newLines = countLines3(newContent);
   return {
     path,
     edits: editCount,
@@ -32133,7 +32169,7 @@ var init_diff = () => {};
 
 // src/lib/imagelab/png.ts
 import { inflateSync, deflateSync } from "zlib";
-import { mkdirSync, readFileSync as readFileSync22, writeFileSync as writeFileSync8 } from "fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync22, writeFileSync as writeFileSync8 } from "fs";
 import { dirname as dirname11 } from "path";
 function crc32(bytes, start2, end) {
   let c2 = 4294967295;
@@ -32521,7 +32557,7 @@ function encodePng(image) {
   ]);
 }
 function writePng(path, image) {
-  mkdirSync(dirname11(path), { recursive: true });
+  mkdirSync2(dirname11(path), { recursive: true });
   writeFileSync8(path, encodePng(image));
 }
 var SIGNATURE, CRC_TABLE;
