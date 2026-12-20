@@ -2,7 +2,8 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import packageJson from '../../package.json';
 import { findVendorBinary } from '../tools/lint-file';
@@ -284,12 +285,71 @@ function cloneStep(step: GateStep): GateStep {
   };
 }
 
+export const NO_TEST_RUNNER_REASON = 'no test runner detected — set .supertools.json gate.steps';
+
+export interface GateDetection {
+  steps: GateStep[];
+  testsSkipped?: string;
+}
+
+const DENO_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'vendor', 'target']);
+const DENO_SCAN_MAX_FILES = 200;
+
 /**
- * Detect the ordered gate steps for `cwd`. A non-empty `configSteps` replaces
- * auto-detection completely.
+ * Heuristic for projects without deno.json(c): scan the root recursively for
+ * `_test.ts` / `.test.ts` files that call `Deno.test(`. Stops at the first hit
+ * and inspects at most 200 candidate test files.
  */
-export async function detectGateSteps(cwd: string, configSteps?: GateStep[]): Promise<GateStep[]> {
-  if (configSteps && configSteps.length > 0) return configSteps.map(cloneStep);
+function hasDenoTestFiles(dir: string): boolean {
+  let inspected = 0;
+
+  function scan(current: string): boolean {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (inspected >= DENO_SCAN_MAX_FILES) return false;
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (DENO_SCAN_SKIP_DIRS.has(entry.name)) continue;
+        if (scan(full)) return true;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!entry.name.endsWith('_test.ts') && !entry.name.endsWith('.test.ts')) continue;
+      inspected += 1;
+      try {
+        if (readFileSync(full, 'utf8').includes('Deno.test(')) return true;
+      } catch {
+        // An unreadable candidate does not match.
+      }
+      if (inspected >= DENO_SCAN_MAX_FILES) return false;
+    }
+    return false;
+  }
+
+  return scan(dir);
+}
+
+function hasBunProjectMarker(dir: string): boolean {
+  for (const name of ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml']) {
+    if (isFile(join(dir, name))) return true;
+  }
+  return false;
+}
+
+/**
+ * Detect the ordered gate steps for `cwd` and whether tests were skipped. A
+ * non-empty `configSteps` replaces auto-detection completely (and never reports
+ * skipped tests).
+ */
+export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise<GateDetection> {
+  if (configSteps && configSteps.length > 0) {
+    return { steps: configSteps.map(cloneStep) };
+  }
 
   const dir = resolve(cwd);
   const steps: GateStep[] = [];
@@ -391,6 +451,7 @@ export async function detectGateSteps(cwd: string, configSteps?: GateStep[]): Pr
   }
 
   // 4. Tests
+  let testsAdded = false;
   if (isPhp) {
     if (vendorPhpunit) {
       steps.push({
@@ -399,25 +460,44 @@ export async function detectGateSteps(cwd: string, configSteps?: GateStep[]): Pr
         cwd: dir,
         env: { XDEBUG_MODE: 'off' },
       });
+      testsAdded = true;
     }
   } else if (isDeno && denoRoot) {
     steps.push({ name: 'tests', command: ['deno', 'test'], cwd: denoRoot });
+    testsAdded = true;
   } else if (isGo) {
     steps.push({ name: 'tests', command: ['go', 'test', './...'], cwd: dir });
+    testsAdded = true;
   } else if (isRust) {
     steps.push({ name: 'tests', command: ['cargo', 'test'], cwd: dir, timeoutMs: 600_000 });
+    testsAdded = true;
   } else {
     const framework = detectFramework(dir);
     if (framework === 'vitest') {
       steps.push({ name: 'tests', command: ['bun', 'x', 'vitest', 'run'], cwd: dir });
+      testsAdded = true;
     } else if (framework === 'jest') {
       steps.push({ name: 'tests', command: ['bun', 'x', 'jest'], cwd: dir });
-    } else {
+      testsAdded = true;
+    } else if (hasDenoTestFiles(dir)) {
+      // Deno project without deno.json(c): a test file calling Deno.test( is enough.
+      steps.push({ name: 'tests', command: ['deno', 'test'], cwd: dir });
+      testsAdded = true;
+    } else if (hasBunProjectMarker(dir)) {
       steps.push({ name: 'tests', command: ['bun', 'test'], cwd: dir });
+      testsAdded = true;
     }
   }
 
-  return steps;
+  return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
+}
+
+/**
+ * Detect the ordered gate steps for `cwd`. A non-empty `configSteps` replaces
+ * auto-detection completely.
+ */
+export async function detectGateSteps(cwd: string, configSteps?: GateStep[]): Promise<GateStep[]> {
+  return (await detectGate(cwd, configSteps)).steps;
 }
 
 // ---------------------------------------------------------------------------
@@ -474,13 +554,16 @@ export interface GateRunOptions {
   runner?: GateRunner;
   toolVersion?: string;
   now?: () => Date;
+  /** Set when auto-detection found no test runner, so the overall gate is incomplete. */
+  testsSkipped?: string;
 }
 
 export interface GateRunResult {
-  overall: 'green' | 'red';
+  overall: 'green' | 'red' | 'incomplete';
   steps: GateStepResult[];
   stamp: GateStamp | null;
   stampPath: string | null;
+  testsSkipped?: string;
   error?: string;
 }
 
@@ -498,6 +581,7 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
       steps: [],
       stamp: null,
       stampPath: null,
+      ...(options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {}),
       error: `Not a git repository: ${options.cwd}`,
     };
   }
@@ -513,6 +597,7 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
       steps: [],
       stamp: null,
       stampPath: null,
+      ...(options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {}),
       error: error instanceof Error ? error.message : String(error),
     };
   }
@@ -556,7 +641,14 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     if (!ok) break;
   }
 
-  const overall: 'green' | 'red' = results.every((step) => step.ok) ? 'green' : 'red';
+  const failed = results.some((step) => !step.ok);
+  const overall: 'green' | 'red' | 'incomplete' = failed
+    ? 'red'
+    : options.testsSkipped !== undefined
+      ? 'incomplete'
+      : 'green';
+  // The stamp schema stays binary: incomplete also writes 'red', so gate_verify
+  // reports fresh-red until a test runner is configured.
   const stamp: GateStamp = {
     version: 1,
     tool: GATE_TOOL_NAME,
@@ -564,9 +656,12 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     fingerprint,
     head,
     gatedAt: (options.now ?? (() => new Date()))().toISOString(),
-    overall,
+    overall: overall === 'green' ? 'green' : 'red',
     steps: results,
   };
+
+  const testsSkipped =
+    options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
 
   try {
     writeStamp(gitDir, stamp);
@@ -576,9 +671,10 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
       steps: results,
       stamp: null,
       stampPath: null,
+      ...testsSkipped,
       error: `Could not write stamp: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 
-  return { overall, steps: results, stamp, stampPath: stampPath(gitDir) };
+  return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
 }

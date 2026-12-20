@@ -4,12 +4,14 @@
 import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
 import { loadSupertoolsConfig } from '../lib/framework/config';
-import { detectGateSteps, runGate } from '../lib/gate';
+import { detectGate, runGate } from '../lib/gate';
 
 export const gateRunTool = tool({
   description: `Run the project's full local quality gate once and record the result in .git/four-gate.json.
 
 Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) → lint → static analysis (phpstan / typecheck / go build + golangci-lint / cargo clippy / deno check) → framework gate (Symfony bin/console commands it lists) → tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
+
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test without deno.json(c)) / go test / cargo test / Vitest / Jest / bun test only with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml). With no test runner detected, the tests step is skipped with the reason "no test runner detected — set .supertools.json gate.steps" and the overall result is incomplete (red stamp → gate_verify fresh-red).
 
 A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only.`,
 
@@ -32,8 +34,11 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         return `Error: ${loaded.error}`;
       }
 
-      const steps = await detectGateSteps(directory, loaded.config.gate.steps);
-      const result = await runGate(steps, { cwd: directory });
+      const detection = await detectGate(directory, loaded.config.gate.steps);
+      const result = await runGate(detection.steps, {
+        cwd: directory,
+        testsSkipped: detection.testsSkipped,
+      });
 
       if (result.error) return `Error: ${result.error}`;
 
@@ -47,6 +52,10 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
             lines.push(`    ${detailLine}`);
           }
         }
+      }
+
+      if (result.testsSkipped) {
+        lines.push(`  ${'tests'.padEnd(width)}  skipped  (${result.testsSkipped})`);
       }
 
       lines.push(`overall: ${result.overall}`);

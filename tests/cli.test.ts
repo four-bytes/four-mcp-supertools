@@ -168,6 +168,39 @@ describe('CLI — gate run', () => {
   });
 });
 
+describe('CLI — gate run without a test runner', () => {
+  it('prints tests skipped with the reason and reports overall incomplete (#195)', async () => {
+    const dir = await makeRepo();
+
+    const { out, io } = capture();
+    const code = await main(['gate', 'run', '--json'], io, { cwd: dir });
+
+    expect(code).toBe(1);
+    expect(out.stderr).toBe('');
+    const data = JSON.parse(out.stdout) as {
+      command: string;
+      ok: boolean;
+      exitCode: number;
+      output: string;
+      overall: string;
+    };
+    expect(data.command).toBe('gate run');
+    expect(data.ok).toBe(false);
+    expect(data.exitCode).toBe(1);
+    expect(data.overall).toBe('incomplete');
+    expect(data.output).toContain(
+      '  tests  skipped  (no test runner detected — set .supertools.json gate.steps)'
+    );
+    expect(data.output).toContain('overall: incomplete');
+
+    const verify = capture();
+    const verifyCode = await main(['gate', 'verify', '--json'], verify.io, { cwd: dir });
+    expect(verifyCode).toBe(1);
+    const verifyData = JSON.parse(verify.out.stdout) as { state: string };
+    expect(verifyData.state).toBe('fresh-red');
+  });
+});
+
 describe('CLI — lint and test', () => {
   it('exits 1 with JSON for a missing lint file', async () => {
     const dir = await makeRepo();

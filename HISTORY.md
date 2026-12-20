@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.21.1] - 2026-12-20
+
+### Fixed
+- `gate_run` test-runner detection (#195): the `bun test` fallback now requires a Bun/Node project marker in the root (`package.json`, `bun.lock`, `bun.lockb`, `bunfig.toml`), while Vitest/Jest detection from `package.json` stays unchanged. Without `deno.json(c)`, a recursive heuristic scans up to 200 `_test.ts`/`.test.ts` files (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`) for `Deno.test(` and picks `deno test`. When auto-detection finds no test runner at all (no marker/Deno tests, or PHP without `vendor/bin/phpunit`), no tests step runs: `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp (`gate_verify` → `fresh-red`); the CLI exits 1. `.supertools.json` `gate.steps` still replaces auto-detection completely and may be green with any steps. Audited lint/typecheck detection: every step is marker-driven, so a no-marker project emits no lint/typecheck steps (covered by tests).
+
 ## [0.21.0] - 2026-12-20
 
 ### Added

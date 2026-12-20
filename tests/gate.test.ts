@@ -9,9 +9,11 @@ import packageJson from '../package.json';
 import { clearConfigCache, loadSupertoolsConfig } from '../src/lib/framework/config';
 import {
   computeTreeFingerprint,
+  detectGate,
   detectGateSteps,
   findGitDir,
   GATE_TOOL_VERSION,
+  NO_TEST_RUNNER_REASON,
   readStamp,
   runGate,
   verifyStamp,
@@ -224,6 +226,33 @@ describe('runGate', () => {
     expect(result.stamp?.version).toBe(1);
   });
 
+  it('marks the run incomplete and writes a red stamp when tests were skipped (#195)', async () => {
+    const dir = await makeRepo();
+    const result = await runGate([{ name: 'lint', command: ['ok'] }], {
+      cwd: dir,
+      runner: async () => ({ exitCode: 0, output: '' }),
+      testsSkipped: NO_TEST_RUNNER_REASON,
+    });
+
+    expect(result.overall).toBe('incomplete');
+    expect(result.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+    expect(result.steps.map((step) => step.name)).toEqual(['lint']);
+    expect(result.stamp?.overall).toBe('red');
+    expect((await verifyStamp(dir)).state).toBe('fresh-red');
+  });
+
+  it('stays red when a step failed even if tests were skipped (#195)', async () => {
+    const dir = await makeRepo();
+    const result = await runGate([{ name: 'lint', command: ['fail'] }], {
+      cwd: dir,
+      runner: async () => ({ exitCode: 1, output: 'boom' }),
+      testsSkipped: NO_TEST_RUNNER_REASON,
+    });
+
+    expect(result.overall).toBe('red');
+    expect(result.stamp?.overall).toBe('red');
+  });
+
   it('returns a clear error and no stamp outside a git repository', async () => {
     const dir = tempDir();
     const result = await runGate([{ name: 'lint', command: ['ok'] }], {
@@ -299,6 +328,71 @@ describe('detectGateSteps', () => {
     const dir = bunProject();
     const steps = await detectGateSteps(dir, [{ name: 'only', command: ['echo', 'x'] }]);
     expect(steps.map((step) => step.name)).toEqual(['only']);
+  });
+
+  it('detects deno test from _test.ts files calling Deno.test without deno.json (#195)', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    writeFileSync(join(dir, 'tests', 'calc_test.ts'), "Deno.test('x', () => {});\n", 'utf8');
+
+    const detection = await detectGate(dir);
+
+    expect(detection.steps).toHaveLength(1);
+    expect(detection.steps[0].name).toBe('tests');
+    expect(detection.steps[0].command).toEqual(['deno', 'test']);
+    expect(detection.steps[0].cwd).toBe(dir);
+    expect(detection.testsSkipped).toBeUndefined();
+  });
+
+  it('detects the Deno heuristic from nested .test.ts files (#195)', async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'src', 'deep'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'deep', 'foo.test.ts'), "Deno.test('y', () => {});\n", 'utf8');
+
+    const detection = await detectGate(dir);
+    expect(detection.steps.map((step) => step.name)).toEqual(['tests']);
+    expect(detection.steps[0].command).toEqual(['deno', 'test']);
+  });
+
+  it('reports tests skipped and no lint/typecheck steps for a project without markers (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'README.md'), '# no markers\n', 'utf8');
+
+    const detection = await detectGate(dir);
+
+    expect(detection.steps.map((step) => step.name)).not.toContain('tests');
+    expect(detection.steps).toEqual([]);
+    expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
+    expect(NO_TEST_RUNNER_REASON).toBe('no test runner detected — set .supertools.json gate.steps');
+  });
+
+  it('keeps bun test for a project with a bunfig.toml marker and no Deno tests (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'bunfig.toml'), '[test]\n', 'utf8');
+    writeFileSync(join(dir, 'bun.test.ts'), 'test("x", () => {});\n', 'utf8');
+
+    const steps = await detectGateSteps(dir);
+    expect(steps.map((step) => step.name)).toEqual(['tests']);
+    expect(steps[0].command).toEqual(['bun', 'test']);
+  });
+
+  it('prefers the Deno heuristic over bun test when both markers are present (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'bunfig.toml'), '[test]\n', 'utf8');
+    writeFileSync(join(dir, 'calc_test.ts'), "Deno.test('x', () => {});\n", 'utf8');
+
+    const steps = await detectGateSteps(dir);
+    expect(steps.map((step) => step.name)).toEqual(['tests']);
+    expect(steps[0].command).toEqual(['deno', 'test']);
+  });
+
+  it('reports skipped tests for a PHP project without vendor/bin/phpunit (#195)', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'composer.json'), '{}', 'utf8');
+
+    const detection = await detectGate(dir);
+    expect(detection.steps.map((step) => step.name)).not.toContain('tests');
+    expect(detection.testsSkipped).toBe(NO_TEST_RUNNER_REASON);
   });
 });
 

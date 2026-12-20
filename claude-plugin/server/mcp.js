@@ -14735,7 +14735,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@four-bytes/four-mcp-supertools",
-    version: "0.21.0",
+    version: "0.21.1",
     description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
     type: "module",
     bin: {
@@ -15378,7 +15378,7 @@ ${output.trim()}`;
 
 // src/lib/gate.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync12, readFileSync as readFileSync8, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
+import { existsSync as existsSync12, readdirSync as readdirSync3, readFileSync as readFileSync8, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
 import { join as join9, resolve as resolve8 } from "path";
 async function runGit(cwd, args2) {
   try {
@@ -15566,9 +15566,53 @@ function cloneStep(step) {
     ...step.hint !== undefined ? { hint: step.hint } : {}
   };
 }
-async function detectGateSteps(cwd, configSteps) {
-  if (configSteps && configSteps.length > 0)
-    return configSteps.map(cloneStep);
+function hasDenoTestFiles(dir) {
+  let inspected = 0;
+  function scan(current) {
+    let entries;
+    try {
+      entries = readdirSync3(current, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (inspected >= DENO_SCAN_MAX_FILES)
+        return false;
+      const full = join9(current, entry.name);
+      if (entry.isDirectory()) {
+        if (DENO_SCAN_SKIP_DIRS.has(entry.name))
+          continue;
+        if (scan(full))
+          return true;
+        continue;
+      }
+      if (!entry.isFile())
+        continue;
+      if (!entry.name.endsWith("_test.ts") && !entry.name.endsWith(".test.ts"))
+        continue;
+      inspected += 1;
+      try {
+        if (readFileSync8(full, "utf8").includes("Deno.test("))
+          return true;
+      } catch {}
+      if (inspected >= DENO_SCAN_MAX_FILES)
+        return false;
+    }
+    return false;
+  }
+  return scan(dir);
+}
+function hasBunProjectMarker(dir) {
+  for (const name2 of ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"]) {
+    if (isFile(join9(dir, name2)))
+      return true;
+  }
+  return false;
+}
+async function detectGate(cwd, configSteps) {
+  if (configSteps && configSteps.length > 0) {
+    return { steps: configSteps.map(cloneStep) };
+  }
   const dir = resolve8(cwd);
   const steps = [];
   const isPhp = isFile(join9(dir, "composer.json"));
@@ -15656,6 +15700,7 @@ async function detectGateSteps(cwd, configSteps) {
       });
     }
   }
+  let testsAdded = false;
   if (isPhp) {
     if (vendorPhpunit) {
       steps.push({
@@ -15664,24 +15709,34 @@ async function detectGateSteps(cwd, configSteps) {
         cwd: dir,
         env: { XDEBUG_MODE: "off" }
       });
+      testsAdded = true;
     }
   } else if (isDeno && denoRoot) {
     steps.push({ name: "tests", command: ["deno", "test"], cwd: denoRoot });
+    testsAdded = true;
   } else if (isGo) {
     steps.push({ name: "tests", command: ["go", "test", "./..."], cwd: dir });
+    testsAdded = true;
   } else if (isRust) {
     steps.push({ name: "tests", command: ["cargo", "test"], cwd: dir, timeoutMs: 600000 });
+    testsAdded = true;
   } else {
     const framework = detectFramework(dir);
     if (framework === "vitest") {
       steps.push({ name: "tests", command: ["bun", "x", "vitest", "run"], cwd: dir });
+      testsAdded = true;
     } else if (framework === "jest") {
       steps.push({ name: "tests", command: ["bun", "x", "jest"], cwd: dir });
-    } else {
+      testsAdded = true;
+    } else if (hasDenoTestFiles(dir)) {
+      steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
+      testsAdded = true;
+    } else if (hasBunProjectMarker(dir)) {
       steps.push({ name: "tests", command: ["bun", "test"], cwd: dir });
+      testsAdded = true;
     }
   }
-  return steps;
+  return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
 }
 function tail(text, lines = TAIL_LINES) {
   const parts2 = text.replace(/\r\n/g, `
@@ -15700,6 +15755,7 @@ async function runGate(steps, options) {
       steps: [],
       stamp: null,
       stampPath: null,
+      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
       error: `Not a git repository: ${options.cwd}`
     };
   }
@@ -15714,6 +15770,7 @@ async function runGate(steps, options) {
       steps: [],
       stamp: null,
       stampPath: null,
+      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
       error: error45 instanceof Error ? error45.message : String(error45)
     };
   }
@@ -15749,7 +15806,8 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     if (!ok)
       break;
   }
-  const overall = results.every((step) => step.ok) ? "green" : "red";
+  const failed = results.some((step) => !step.ok);
+  const overall = failed ? "red" : options.testsSkipped !== undefined ? "incomplete" : "green";
   const stamp = {
     version: 1,
     tool: GATE_TOOL_NAME,
@@ -15757,9 +15815,10 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     fingerprint,
     head,
     gatedAt: (options.now ?? (() => new Date))().toISOString(),
-    overall,
+    overall: overall === "green" ? "green" : "red",
     steps: results
   };
+  const testsSkipped = options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
   try {
     writeStamp(gitDir, stamp);
   } catch (error45) {
@@ -15768,12 +15827,13 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
       steps: results,
       stamp: null,
       stampPath: null,
+      ...testsSkipped,
       error: `Could not write stamp: ${error45 instanceof Error ? error45.message : String(error45)}`
     };
   }
-  return { overall, steps: results, stamp, stampPath: stampPath(gitDir) };
+  return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
 }
-var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, defaultGateRunner = async (command, options) => {
+var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, defaultGateRunner = async (command, options) => {
   const proc = Bun.spawn(command, {
     cwd: options.cwd,
     env: options.env,
@@ -15807,6 +15867,7 @@ var init_gate = __esm(() => {
   init_ts_module();
   GATE_TOOL_VERSION = package_default.version;
   decoder = new TextDecoder;
+  DENO_SCAN_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "vendor", "target"]);
 });
 
 // src/tools/gate-run.ts
@@ -15825,6 +15886,8 @@ var init_gate_run = __esm(() => {
 
 Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
 
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test without deno.json(c)) / go test / cargo test / Vitest / Jest / bun test only with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
+
 A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
@@ -15837,8 +15900,11 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         if (!loaded.ok) {
           return `Error: ${loaded.error}`;
         }
-        const steps = await detectGateSteps(directory, loaded.config.gate.steps);
-        const result = await runGate(steps, { cwd: directory });
+        const detection = await detectGate(directory, loaded.config.gate.steps);
+        const result = await runGate(detection.steps, {
+          cwd: directory,
+          testsSkipped: detection.testsSkipped
+        });
         if (result.error)
           return `Error: ${result.error}`;
         const width = Math.max(4, ...result.steps.map((step) => step.name.length));
@@ -15852,6 +15918,9 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
               lines.push(`    ${detailLine}`);
             }
           }
+        }
+        if (result.testsSkipped) {
+          lines.push(`  ${"tests".padEnd(width)}  skipped  (${result.testsSkipped})`);
         }
         lines.push(`overall: ${result.overall}`);
         if (result.stampPath)
@@ -18245,7 +18314,7 @@ __export(exports_lsp_diagnostics, {
   parseSeverityFilter: () => parseSeverityFilter,
   createLspDiagnosticsTool: () => createLspDiagnosticsTool
 });
-import { readdirSync as readdirSync3 } from "fs";
+import { readdirSync as readdirSync4 } from "fs";
 import { isAbsolute as isAbsolute2, join as join12, relative as relative6, resolve as resolve11, sep as sep2 } from "path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "url";
 function parseSeverityFilter(input) {
@@ -18324,7 +18393,7 @@ function findProbeFile(baseDir, registry2) {
     const { dir, depth } = queue[index];
     let entries;
     try {
-      entries = readdirSync3(dir, { withFileTypes: true });
+      entries = readdirSync4(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -23829,7 +23898,7 @@ var init_change_route_path = __esm(() => {
 });
 
 // src/lib/rust-ssr.ts
-import { readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync, writeFileSync as writeFileSync6 } from "fs";
+import { readFileSync as readFileSync12, readdirSync as readdirSync5, rmSync, writeFileSync as writeFileSync6 } from "fs";
 import { join as join15, relative as relative8 } from "path";
 function rustAnalyzerAvailable() {
   return Bun.which(RUST_ANALYZER_COMMAND) !== null && probeSucceeds([RUST_ANALYZER_COMMAND, "--version"]);
@@ -23892,7 +23961,7 @@ function collectRustFiles(root, maxFiles = 50000, maxBytes = 64 * 1024 * 1024) {
   const files = [];
   let bytes = 0;
   const walk = (dir) => {
-    const entries = readdirSync4(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = readdirSync5(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (entry.name.startsWith(".") || SKIP_DIRS3.has(entry.name))
@@ -24508,7 +24577,7 @@ var init_console = __esm(() => {
 });
 
 // src/lib/framework/symfony-static.ts
-import { existsSync as existsSync19, readFileSync as readFileSync13, readdirSync as readdirSync5 } from "fs";
+import { existsSync as existsSync19, readFileSync as readFileSync13, readdirSync as readdirSync6 } from "fs";
 import { join as join17, relative as relative10 } from "path";
 function isPlainObject3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -24579,7 +24648,7 @@ function normalizeArguments(raw) {
 function walkFiles(dir, pattern, out2) {
   let entries;
   try {
-    entries = readdirSync5(dir, { withFileTypes: true });
+    entries = readdirSync6(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -24722,7 +24791,7 @@ function readStaticServices(root) {
 function collectPhpFiles2(dir, out2) {
   let entries;
   try {
-    entries = readdirSync5(dir, { withFileTypes: true });
+    entries = readdirSync6(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -25648,7 +25717,7 @@ var init_scanner = __esm(() => {
 });
 
 // src/lib/twig/resolver.ts
-import { existsSync as existsSync22, readFileSync as readFileSync14, readdirSync as readdirSync6 } from "fs";
+import { existsSync as existsSync22, readFileSync as readFileSync14, readdirSync as readdirSync7 } from "fs";
 import { isAbsolute as isAbsolute5, join as join18, resolve as resolve16 } from "path";
 function isPlainObject6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25807,7 +25876,7 @@ function vendorCandidates(root, segments) {
   let scanned = 0;
   let vendors;
   try {
-    vendors = readdirSync6(vendor).sort();
+    vendors = readdirSync7(vendor).sort();
   } catch {
     return [];
   }
@@ -25817,7 +25886,7 @@ function vendorCandidates(root, segments) {
     const vendorDir = join18(vendor, vendorName);
     let packages;
     try {
-      packages = readdirSync6(vendorDir).sort();
+      packages = readdirSync7(vendorDir).sort();
     } catch {
       continue;
     }
@@ -25970,7 +26039,7 @@ var init_resolver = __esm(() => {
 });
 
 // src/lib/twig/blocks.ts
-import { existsSync as existsSync23, readFileSync as readFileSync15, readdirSync as readdirSync7 } from "fs";
+import { existsSync as existsSync23, readFileSync as readFileSync15, readdirSync as readdirSync8 } from "fs";
 import { join as join19, relative as relative11, resolve as resolve17 } from "path";
 function normalizeLimit4(value) {
   if (typeof value !== "number" || !Number.isFinite(value))
@@ -25985,7 +26054,7 @@ function walkTwigFiles(base, out2, seen, state) {
     return;
   let entries;
   try {
-    entries = readdirSync7(base, { withFileTypes: true });
+    entries = readdirSync8(base, { withFileTypes: true });
   } catch {
     return;
   }
@@ -26172,7 +26241,7 @@ var init_blocks = __esm(() => {
 });
 
 // src/lib/twig/custom-tags.ts
-import { existsSync as existsSync24, readFileSync as readFileSync16, readdirSync as readdirSync8 } from "fs";
+import { existsSync as existsSync24, readFileSync as readFileSync16, readdirSync as readdirSync9 } from "fs";
 import { join as join20 } from "path";
 function normalizeMaxFiles(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -26189,7 +26258,7 @@ function walkPhpFiles(base, state, maxFiles) {
     return;
   let entries;
   try {
-    entries = readdirSync8(base, { withFileTypes: true });
+    entries = readdirSync9(base, { withFileTypes: true });
   } catch {
     state.unreadable = true;
     return;
@@ -26364,7 +26433,7 @@ var init_custom_tags = __esm(() => {
 });
 
 // src/lib/shopware/plugins.ts
-import { existsSync as existsSync25, readFileSync as readFileSync17, readdirSync as readdirSync9 } from "fs";
+import { existsSync as existsSync25, readFileSync as readFileSync17, readdirSync as readdirSync10 } from "fs";
 import { isAbsolute as isAbsolute6, join as join21, resolve as resolve18 } from "path";
 function isPlainObject7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26500,7 +26569,7 @@ function readJsonFile(path) {
 }
 function sortedDirs(base) {
   try {
-    const entries = readdirSync9(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    const entries = readdirSync10(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
     const truncated = entries.length > MAX_DIR_ENTRIES;
     return { dirs: truncated ? entries.slice(0, MAX_DIR_ENTRIES) : entries, truncated };
   } catch {
@@ -26655,7 +26724,7 @@ var init_plugins = __esm(() => {
 });
 
 // src/lib/shopware/themes.ts
-import { existsSync as existsSync26, readFileSync as readFileSync18, readdirSync as readdirSync10 } from "fs";
+import { existsSync as existsSync26, readFileSync as readFileSync18, readdirSync as readdirSync11 } from "fs";
 import { dirname as dirname10, join as join22, resolve as resolve19 } from "path";
 function isPlainObject8(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -26671,7 +26740,7 @@ function dedupeStrings(values) {
 }
 function sortedDirs2(base) {
   try {
-    const entries = readdirSync10(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    const entries = readdirSync11(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
     const truncated = entries.length > MAX_DIR_ENTRIES2;
     return { dirs: truncated ? entries.slice(0, MAX_DIR_ENTRIES2) : entries, truncated };
   } catch {
@@ -27556,7 +27625,7 @@ var init_twig_blocks = __esm(() => {
 });
 
 // src/lib/shopware/plugin-report.ts
-import { existsSync as existsSync27, readFileSync as readFileSync19, readdirSync as readdirSync11 } from "fs";
+import { existsSync as existsSync27, readFileSync as readFileSync19, readdirSync as readdirSync12 } from "fs";
 import { join as join23, relative as relative12, resolve as resolve20 } from "path";
 function isPlainObject9(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27608,7 +27677,7 @@ function walkFiles2(base, match, state) {
     return;
   let entries;
   try {
-    entries = readdirSync11(base, { withFileTypes: true });
+    entries = readdirSync12(base, { withFileTypes: true });
   } catch {
     return;
   }
@@ -27866,7 +27935,7 @@ function buildAdminModules(root, pluginPath, limit, acc) {
   const moduleDir = join23(pluginPath, "src", "Resources", "app", "administration", "src", "module");
   let entries;
   try {
-    entries = readdirSync11(moduleDir, { withFileTypes: true });
+    entries = readdirSync12(moduleDir, { withFileTypes: true });
   } catch {
     return [];
   }
