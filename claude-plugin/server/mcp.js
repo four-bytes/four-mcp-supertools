@@ -12940,10 +12940,14 @@ var init_detect2 = __esm(() => {
 import { readFileSync as readFileSync2, statSync as statSync2 } from "fs";
 import { join as join3, resolve as resolve2 } from "path";
 function configFileIdentity(path) {
-  const stats = statSync2(path, { throwIfNoEntry: false });
-  if (!stats)
+  try {
+    const stats = statSync2(path, { throwIfNoEntry: false });
+    if (!stats)
+      return "missing";
+    return { mtimeMs: stats.mtimeMs, size: stats.size };
+  } catch {
     return "missing";
-  return { mtimeMs: stats.mtimeMs, size: stats.size };
+  }
 }
 function sameConfigIdentity(a, b) {
   if (a === "missing" || b === "missing")

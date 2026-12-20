@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearConfigCache, loadSupertoolsConfig } from '../src/lib/framework/config';
@@ -66,6 +66,29 @@ describe('loadSupertoolsConfig', () => {
     expect(deleted.ok && deleted.path).toBeNull();
     expect(deleted.ok && deleted.config.twig.tags).toEqual({});
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'returns defaults without throwing when the config directory is unreadable (#197)',
+    () => {
+      writeConfig('{"twig":{"tags":{"v":"one"}}}');
+      chmodSync(dir, 0o000);
+      try {
+        const result = loadSupertoolsConfig(dir);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.path).toBeNull();
+          expect(result.config).toEqual({
+            twig: { tags: {}, discovery: { vendor: false, maxFiles: 3000 } },
+            lsp: { idleTimeoutMs: null, servers: [] },
+            modules: { include: [], exclude: [] },
+            gate: { steps: [] },
+          });
+        }
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+    }
+  );
 
   it('reports invalid JSON without throwing', () => {
     writeConfig('{not json');

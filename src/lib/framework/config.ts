@@ -78,9 +78,14 @@ export function clearConfigCache(): void {
 }
 
 function configFileIdentity(path: string): ConfigFileIdentity {
-  const stats = statSync(path, { throwIfNoEntry: false });
-  if (!stats) return 'missing';
-  return { mtimeMs: stats.mtimeMs, size: stats.size };
+  try {
+    const stats = statSync(path, { throwIfNoEntry: false });
+    if (!stats) return 'missing';
+    return { mtimeMs: stats.mtimeMs, size: stats.size };
+  } catch {
+    // FS errors (EACCES, ENOTDIR, ...) mean "no readable config" -> missing -> defaults.
+    return 'missing';
+  }
 }
 
 function sameConfigIdentity(a: ConfigFileIdentity, b: ConfigFileIdentity): boolean {

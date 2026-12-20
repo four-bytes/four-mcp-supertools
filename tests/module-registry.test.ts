@@ -379,7 +379,8 @@ describe('module registry — project .supertools.json modules', () => {
     expect(warnings.some((warning) => warning.includes('JSON'))).toBe(true);
   });
 
-  it('reloads the project config when .supertools.json changes (#197)', async () => {
+  // Calling buildToolMap again is a fresh build, not a runtime reload of an already-built tool map.
+  it('rebuilds the tool map when .supertools.json changes (#197)', async () => {
     writeJson('.supertools.json', { modules: { include: ['imagelab'] } });
     const first = await buildToolMap({ modules: ['core'] }, { directory: dir, logger: () => {} });
 
