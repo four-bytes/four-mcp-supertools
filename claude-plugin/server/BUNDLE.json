@@ -1,0 +1,17 @@
+{
+  "package": "@four-bytes/four-mcp-supertools",
+  "version": "0.21.0",
+  "commit": "8d7aa98",
+  "builtAt": "2026-12-20T16:42:52.921Z",
+  "files": {
+    "mcp.js": {
+      "sha256": "907495fd7c626cd8bb7ec1376e084fd5c9684b80f00bbde609539f3e6693d347"
+    },
+    "tree-sitter-php.wasm": {
+      "sha256": "d4df6a6ff08c87c3ec4f9cbb785fe09998a0cb570e03f57d7b19b3acfb146aa7"
+    },
+    "web-tree-sitter.wasm": {
+      "sha256": "99fa2281fc4c6da713ccdadce72e81571b032ab9901b751be2d5aa127c843aaf"
+    }
+  }
+}

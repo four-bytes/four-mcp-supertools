@@ -4,3 +4,9 @@ target/
 .env
 *.local.*
 .memory/
+
+# Claude Code plugin: the manifest and the MCP config live in dot-paths and the
+# server bundle is a committed build artifact. Neither may be ignored.
+!claude-plugin/.claude-plugin/
+!claude-plugin/.claude-plugin/**
+!claude-plugin/.mcp.json

@@ -3,8 +3,9 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-mcp-supertools`
-- Package: `@four-bytes/four-mcp-supertools` v0.20.1
+- Package: `@four-bytes/four-mcp-supertools` v0.21.0
 - Build: `bun run build` → `dist/four-opencode-supertools.js`, `dist/mcp.js`, `dist/cli.js`
+- Claude Code plugin: `claude-plugin/` (bundle committed in `claude-plugin/server/`; `bun run sync:claude-plugin` / `bun run check:claude-plugin`)
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
 - Lint: `bun run lint` (`eslint src/ tests/`)
 - Test: `bun test`
@@ -92,6 +93,23 @@ Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, image
 - Lib: `src/lib/` — diff-parse.ts, debug-logger.ts, php-parser.ts (shared tree-sitter setup), rust-ssr.ts (rust-analyzer runner, search-match location mapping, `.rs` snapshots and dry-run restore), `twig/` (tolerant Twig scanner, loader/template resolver, block chain), `shopware/` (plugin load order, theme inheritance/view chain, plugin report/lifecycle), `termlab/` (trace parser, tmux oracle, SGR screen model, width models, checksum), `imagelab/` (PNG codec, raster/colour helpers, diff/regions, compose + 5x7 label font, Sixel decoder, palette sampling, WCAG contrast, golden-snapshot detection)
 - Framework: `src/lib/framework/` — Symfony/Shopware detection, `bin/console` runner, and `.supertools.json` config
 - Tests: `tests/` — bun-native, including MCP group/args/live-stdio and CLI tests (spawn `src/mcp.ts` with bun, no built dist needed)
+
+## Claude Code plugin (`claude-plugin/`)
+
+The Claude Code plugin `four-supertools` lives in `claude-plugin/` inside this repo (no separate repo; the marketplace `git-subdir` source points at the subfolder, does a sparse checkout and runs no build):
+
+- `claude-plugin/.claude-plugin/plugin.json` — name `four-supertools`, `version` = `package.json` version, Apache-2.0, author "Four Bytes".
+- `claude-plugin/.mcp.json` — one server `four-supertools`: `bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root ${CLAUDE_PROJECT_DIR}`. No `--groups` (defaults to `gate`), no `timeout` (long gate runs are not cut off).
+- `claude-plugin/server/` — **committed** self-contained bundle: `mcp.js`, `web-tree-sitter.wasm`, `tree-sitter-php.wasm` (plus any relative chunk imports) and `BUNDLE.json` (`package`, `version`, `commit`, `builtAt`, per-file `sha256`). **Never edit it by hand** — the next sync overwrites it and the gate rejects a changed hash.
+- `claude-plugin/README.md` — purpose, install, permissions, namespacing, launch line, update/gate instructions.
+
+Scripts (run from repo root):
+
+- `bun run sync:claude-plugin` (`scripts/sync-claude-plugin.ts [checkout]`) — runs `bun run build` in the checkout, copies the runtime files into `claude-plugin/server/`, removes stale files and writes `BUNDLE.json`.
+- `bun run check:claude-plugin` (`scripts/check-claude-plugin.ts`) — static manifest/`.mcp.json`/BUNDLE checks with per-file hashes, freshness against a fresh build, live stdio `tools/list` (exactly `gate_run`, `gate_verify`, `lint_file`, `run_tests`) and live `gate_verify` on a temp git repo (`missing`).
+- `bun scripts/check-claude-plugin.ts --selftest` — three negative copies (tampered bundle, absolute `args[0]`, `--groups auto`) must fail with their markers.
+
+The repo gate is pinned in root `.supertools.json` with explicit `gate.steps` (lockfile, lint, typecheck, `claude-plugin` → `bun run check:claude-plugin`, tests), so a stale bundle blocks `gate_run`.
 
 ## Dependencies
 - `@opencode-ai/plugin` 1.15.13 (exact pin)
