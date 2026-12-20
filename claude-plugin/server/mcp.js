@@ -15378,7 +15378,15 @@ ${output.trim()}`;
 
 // src/lib/gate.ts
 import { createHash } from "crypto";
-import { existsSync as existsSync12, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync8, statSync as statSync4, writeFileSync as writeFileSync5 } from "fs";
+import {
+  existsSync as existsSync12,
+  mkdirSync,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync8,
+  statSync as statSync4,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync5
+} from "fs";
 import { join as join9, resolve as resolve8 } from "path";
 async function runGit(cwd, args2) {
   try {
@@ -15761,8 +15769,8 @@ function sanitizeStepFileName(name2) {
   const safe = name2.replace(/[^A-Za-z0-9._:-]/g, "_");
   return safe.length > 0 ? safe : "_";
 }
-function gateLogRelativePath(stepName) {
-  return `.git/${GATE_LOG_DIR}/${sanitizeStepFileName(stepName)}.log`;
+function gateLogPath(gitDir, stepName) {
+  return join9(gitDir, GATE_LOG_DIR, `${sanitizeStepFileName(stepName)}.log`);
 }
 function stampStep(step) {
   return {
@@ -15804,6 +15812,15 @@ async function runGate(steps, options) {
   const runner = options.runner ?? defaultGateRunner;
   const results = [];
   const logDir = join9(gitDir, GATE_LOG_DIR);
+  try {
+    if (existsSync12(logDir)) {
+      for (const entry of readdirSync3(logDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith(".log")) {
+          unlinkSync2(join9(logDir, entry.name));
+        }
+      }
+    }
+  } catch {}
   for (const step of steps) {
     const startedAt = Date.now();
     let exitCode;
@@ -15822,15 +15839,15 @@ async function runGate(steps, options) {
     }
     const durationMs = Date.now() - startedAt;
     const ok = exitCode === 0;
-    const safeName = sanitizeStepFileName(step.name);
+    const logFile = gateLogPath(gitDir, step.name);
     mkdirSync(logDir, { recursive: true });
-    writeFileSync5(join9(logDir, `${safeName}.log`), output, "utf8");
+    writeFileSync5(logFile, output, "utf8");
     const stepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
-      log: gateLogRelativePath(step.name),
+      log: logFile,
       logLines: countLines(output),
       ...ok ? {} : { detail: step.hint ? `${step.hint}
 ${tail(output, TAIL_LINES - 1)}` : tail(output) }
@@ -15921,7 +15938,7 @@ Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2
 
 Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files calling Deno.test) / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to .git/four-gate/<step>.log inside the resolved git directory (overwritten on every run, green steps included); a failed step prints one extra line "    log: .git/four-gate/<step>.log (N lines)" after its tail detail.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
     },

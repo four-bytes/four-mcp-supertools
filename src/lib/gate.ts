@@ -2,7 +2,15 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
 import packageJson from '../../package.json';
@@ -26,7 +34,7 @@ export interface GateStepResult {
   durationMs: number;
   exitCode: number | null;
   detail?: string;
-  /** Relative path (`.git/four-gate/<step>.log`) of the full step output log. */
+  /** Absolute path of the full step output log inside the resolved git dir. */
   log?: string;
   /** Line count of the full step output (tool output only; never written to the stamp). */
   logLines?: number;
@@ -596,9 +604,9 @@ export function sanitizeStepFileName(name: string): string {
   return safe.length > 0 ? safe : '_';
 }
 
-/** Relative log path shown in tool output and stored in the stamp (always forward slashes). */
-export function gateLogRelativePath(stepName: string): string {
-  return `.git/${GATE_LOG_DIR}/${sanitizeStepFileName(stepName)}.log`;
+/** Absolute log path inside the resolved git dir (same base as the stamp); shown and stored in the stamp. */
+export function gateLogPath(gitDir: string, stepName: string): string {
+  return join(gitDir, GATE_LOG_DIR, `${sanitizeStepFileName(stepName)}.log`);
 }
 
 function stampStep(step: GateStepResult): GateStepResult {
@@ -645,6 +653,19 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
   const results: GateStepResult[] = [];
   const logDir = join(gitDir, GATE_LOG_DIR);
 
+  // Remove stale logs of steps that no longer exist; each executed step writes its own below.
+  try {
+    if (existsSync(logDir)) {
+      for (const entry of readdirSync(logDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.log')) {
+          unlinkSync(join(logDir, entry.name));
+        }
+      }
+    }
+  } catch {
+    // Best-effort cleanup: a failed removal never blocks the gate.
+  }
+
   for (const step of steps) {
     const startedAt = Date.now();
     let exitCode: number | null;
@@ -668,16 +689,16 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
 
     // Full combined stdout+stderr per executed step (green and red), inside the
     // resolved git dir so worktrees write to their real git directory (#196).
-    const safeName = sanitizeStepFileName(step.name);
+    const logFile = gateLogPath(gitDir, step.name);
     mkdirSync(logDir, { recursive: true });
-    writeFileSync(join(logDir, `${safeName}.log`), output, 'utf8');
+    writeFileSync(logFile, output, 'utf8');
 
     const stepResult: GateStepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
-      log: gateLogRelativePath(step.name),
+      log: logFile,
       logLines: countLines(output),
       // A hinted detail keeps one tail line for the hint, so gate_run's 20-line
       // view never cuts the hint off (#163).

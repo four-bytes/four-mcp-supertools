@@ -226,14 +226,14 @@ describe('runGate', () => {
     expect(lines[19]).toBe('line 49');
 
     const gitDir = (await findGitDir(dir)) as string;
-    expect(result.steps[0].log).toBe('.git/four-gate/lockfile.log');
+    expect(result.steps[0].log).toBe(join(gitDir, 'four-gate', 'lockfile.log'));
     expect(result.steps[0].logLines).toBe(50);
     const log = readFileSync(join(gitDir, 'four-gate', 'lockfile.log'), 'utf8');
     expect(log).toBe(noisy);
     expect(log.split('\n')).toHaveLength(50);
   });
 
-  it('writes the full log per executed step and stores only relative log paths in the stamp (#196)', async () => {
+  it('writes the full log per executed step and stores only absolute log paths in the stamp (#196)', async () => {
     const dir = await makeRepo();
     const runner: GateRunner = async (command) => {
       if (command[0] === 'fail') return { exitCode: 1, output: 'one\ntwo\r\nthree\n' };
@@ -248,10 +248,10 @@ describe('runGate', () => {
     );
 
     const gitDir = (await findGitDir(dir)) as string;
-    expect(result.steps[0].log).toBe('.git/four-gate/lint.log');
+    expect(result.steps[0].log).toBe(join(gitDir, 'four-gate', 'lint.log'));
     expect(result.steps[0].logLines).toBe(1);
     expect(readFileSync(join(gitDir, 'four-gate', 'lint.log'), 'utf8')).toBe('ok output\n');
-    expect(result.steps[1].log).toBe('.git/four-gate/typecheck.log');
+    expect(result.steps[1].log).toBe(join(gitDir, 'four-gate', 'typecheck.log'));
     expect(result.steps[1].logLines).toBe(3);
     expect(readFileSync(join(gitDir, 'four-gate', 'typecheck.log'), 'utf8')).toBe(
       'one\ntwo\r\nthree\n'
@@ -260,8 +260,8 @@ describe('runGate', () => {
 
     const stamp = readStamp(gitDir);
     expect(stamp?.steps.map((step) => step.log)).toEqual([
-      '.git/four-gate/lint.log',
-      '.git/four-gate/typecheck.log',
+      join(gitDir, 'four-gate', 'lint.log'),
+      join(gitDir, 'four-gate', 'typecheck.log'),
     ]);
     expect(stamp?.steps.every((step) => !('logLines' in step))).toBe(true);
   });
@@ -282,9 +282,9 @@ describe('runGate', () => {
       runner: async () => ({ exitCode: 0, output: 'second\n' }),
     });
     expect(readFileSync(logFile, 'utf8')).toBe('second\n');
-    expect(green.steps[0].log).toBe('.git/four-gate/lint.log');
+    expect(green.steps[0].log).toBe(join(gitDir, 'four-gate', 'lint.log'));
     expect(green.steps[0].logLines).toBe(1);
-    expect(green.stamp?.steps[0].log).toBe('.git/four-gate/lint.log');
+    expect(green.stamp?.steps[0].log).toBe(join(gitDir, 'four-gate', 'lint.log'));
     expect('logLines' in (green.stamp?.steps[0] ?? {})).toBe(false);
   });
 
@@ -299,10 +299,10 @@ describe('runGate', () => {
     );
 
     const gitDir = (await findGitDir(dir)) as string;
-    expect(result.steps[0].log).toBe('.git/four-gate/.._escape_evil.log');
+    expect(result.steps[0].log).toBe(join(gitDir, 'four-gate', '.._escape_evil.log'));
     expect(existsSync(join(gitDir, 'four-gate', '.._escape_evil.log'))).toBe(true);
     expect(existsSync(join(gitDir, 'escape', 'evil.log'))).toBe(false);
-    expect(result.steps[1].log).toBe('.git/four-gate/symfony:cache:clear.log');
+    expect(result.steps[1].log).toBe(join(gitDir, 'four-gate', 'symfony:cache:clear.log'));
     expect(existsSync(join(gitDir, 'four-gate', 'symfony:cache:clear.log'))).toBe(true);
   });
 
@@ -321,10 +321,30 @@ describe('runGate', () => {
       runner: async () => ({ exitCode: 0, output: 'worktree output\n' }),
     });
 
-    expect(result.steps[0].log).toBe('.git/four-gate/lint.log');
     const logFile = join(gitDir, 'four-gate', 'lint.log');
+    expect(result.steps[0].log).toBe(logFile);
+    expect(existsSync(logFile)).toBe(true);
     expect(readFileSync(logFile, 'utf8')).toBe('worktree output\n');
-    expect(readStamp(gitDir)?.steps[0].log).toBe('.git/four-gate/lint.log');
+    expect(readStamp(gitDir)?.steps[0].log).toBe(logFile);
+  });
+
+  it('removes stale *.log files from the log directory before a run (#196)', async () => {
+    const dir = await makeRepo();
+    const gitDir = (await findGitDir(dir)) as string;
+    const logDir = join(gitDir, 'four-gate');
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(join(logDir, 'old-step.log'), 'stale\n', 'utf8');
+    writeFileSync(join(logDir, 'keep.txt'), 'not a log\n', 'utf8');
+
+    const result = await runGate([{ name: 'lint', command: ['ok'] }], {
+      cwd: dir,
+      runner: async () => ({ exitCode: 0, output: 'fresh\n' }),
+    });
+
+    expect(existsSync(join(logDir, 'old-step.log'))).toBe(false);
+    expect(existsSync(join(logDir, 'keep.txt'))).toBe(true);
+    expect(result.steps[0].log).toBe(join(logDir, 'lint.log'));
+    expect(readFileSync(join(logDir, 'lint.log'), 'utf8')).toBe('fresh\n');
   });
 
   it('records the package version in the stamp', async () => {
