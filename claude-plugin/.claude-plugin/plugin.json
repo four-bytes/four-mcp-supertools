@@ -1,0 +1,10 @@
+{
+  "name": "four-supertools",
+  "version": "0.21.0",
+  "description": "Claude Code plugin: the four-mcp-supertools gate MCP server, bundled and self-contained — gate_run, gate_verify, lint_file and run_tests",
+  "author": { "name": "Four Bytes", "url": "https://github.com/four-bytes" },
+  "homepage": "https://github.com/four-bytes/four-mcp-supertools",
+  "repository": "https://github.com/four-bytes/four-mcp-supertools",
+  "license": "Apache-2.0",
+  "keywords": ["gate", "lint", "tests", "mcp", "claude-code", "four-bytes"]
+}

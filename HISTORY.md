@@ -2,6 +2,14 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.21.0] - 2026-12-20
+
+### Added
+- Claude Code plugin `four-supertools` under `claude-plugin/` (#190): `.claude-plugin/plugin.json` (version tracks `package.json`, Apache-2.0, author "Four Bytes") and `.mcp.json` launching `bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root ${CLAUDE_PROJECT_DIR}` with no `--groups` (default `gate` group: `gate_run`, `gate_verify`, `lint_file`, `run_tests`) and no `timeout`. `claude-plugin/README.md` documents purpose, install via the four-bytes marketplace, namespacing, permissions, launch line and updates; main README gains a "Claude Code plugin" section.
+- Committed self-contained server bundle in `claude-plugin/server/` (`mcp.js`, `web-tree-sitter.wasm`, `tree-sitter-php.wasm`) plus `BUNDLE.json` with `package`, `version`, `commit`, `builtAt` and a SHA-256 per file, because the marketplace `git-subdir` source only does a sparse checkout and never builds.
+- `scripts/sync-claude-plugin.ts` (`bun run sync:claude-plugin [checkout]`): builds the checkout, copies `dist/mcp.js` and its runtime files (including any relative chunk imports), removes stale bundle files and writes `BUNDLE.json`. `scripts/check-claude-plugin.ts` (`bun run check:claude-plugin`) checks manifest, `.mcp.json`, bundle hashes, freshness against a fresh build, live stdio `tools/list` and live `gate_verify` on a temp git repo, with `--selftest` covering tampered bundle, absolute `args[0]` and `--groups auto`.
+- Root `.supertools.json` pins explicit gate steps (lockfile, lint, typecheck, claude-plugin, tests) so `gate_run` runs `check:claude-plugin` and fails on a stale bundle; `.gitignore` explicitly keeps the plugin's dot-paths tracked.
+
 ## [0.20.1] - 2026-12-20
 
 ### Changed

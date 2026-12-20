@@ -1,6 +1,6 @@
 {
   "name": "@four-bytes/four-mcp-supertools",
-  "version": "0.20.1",
+  "version": "0.21.0",
   "description": "Token-efficient supertools for opencode agents — patch_file via unified diff and more",
   "type": "module",
   "bin": {
@@ -32,7 +32,9 @@
     "build": "bun run clean && bun run scripts/build.ts",
     "test": "bun test",
     "lint": "eslint src/ tests/",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:claude-plugin": "bun run scripts/check-claude-plugin.ts",
+    "sync:claude-plugin": "bun run scripts/sync-claude-plugin.ts"
   },
   "dependencies": {
     "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.17.0",

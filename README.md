@@ -51,6 +51,36 @@ four-mcp-supertools --help
 Exit codes are `0` pass, `1` failure and `2` usage error. `--json` prints one
 single-line JSON object to stdout (stderr carries only errors).
 
+## Claude Code plugin
+
+Since version 0.21.0 the same gate server also ships as a Claude Code plugin
+named `four-supertools` under [claude-plugin/](claude-plugin/) — in this repo,
+versioned together with the code. It is a Claude Code plugin for the `gate` group:
+four tools over stdio, from a committed self-contained server bundle.
+
+| Tool | Use |
+| --- | --- |
+| `gate_run` | run the project's full local gate once, stop at the first red, write the stamp |
+| `gate_verify` | compare the working tree with the stamp: `fresh-green` / `fresh-red` / `stale` / `missing` |
+| `lint_file` | run the auto-detected linter on a file (errors/warnings only) |
+| `run_tests` | run a test file or the project suite (failures only) |
+
+Install through the four-bytes marketplace as `four-supertools@four-bytes`; for
+local development point Claude Code at the folder with
+`claude --plugin-dir /path/to/four-mcp-supertools/claude-plugin`.
+**Permission note:** the tools execute project commands like Bash — `gate_run`
+runs the project's gate steps (lockfile, lint, typecheck, tests and any
+`.supertools.json` `gate.steps`) and writes `.git/four-gate.json`, while
+`lint_file`/`run_tests` invoke linters and test commands. Review before use in
+untrusted projects.
+
+The plugin bundle under `claude-plugin/server/` is a committed copy (the
+marketplace `git-subdir` source does a sparse checkout and never builds); never
+edit it by hand. Refresh it with `bun scripts/sync-claude-plugin.ts`, then run
+`bun run check:claude-plugin` and
+`bun scripts/check-claude-plugin.ts --selftest`. Details, namespacing, launch
+line and the gate: [claude-plugin/README.md](claude-plugin/README.md).
+
 ## Tools
 
 The plugin registers up to **39 tools**, grouped into selectable modules (see

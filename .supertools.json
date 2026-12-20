@@ -1,0 +1,11 @@
+{
+  "gate": {
+    "steps": [
+      { "name": "lockfile", "command": ["bun", "install", "--frozen-lockfile"] },
+      { "name": "lint", "command": ["bun", "run", "lint"] },
+      { "name": "typecheck", "command": ["bun", "run", "typecheck"] },
+      { "name": "claude-plugin", "command": ["bun", "run", "check:claude-plugin"] },
+      { "name": "tests", "command": ["bun", "test"] }
+    ]
+  }
+}
