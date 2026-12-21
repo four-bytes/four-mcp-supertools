@@ -14,6 +14,7 @@
       },
       "devDependencies": {
         "@eslint/js": "^10.0.1",
+        "@four-bytes/four-ai-coreset": "git+ssh://git@github.com/four-bytes/four-ai-coreset.git#v0.2.1",
         "@types/bun": "~1.3.14",
         "@typescript-eslint/eslint-plugin": "8.62.1",
         "@typescript-eslint/parser": "8.61.0",
@@ -103,6 +104,8 @@
     "@eslint/object-schema": ["@eslint/object-schema@3.0.5", "", {}, "sha512-vqTaUEgxzm+YDSdElad6PiRoX4t8VGDjCtt05zn4nU810UIx/uNEV7/lZJ6KwFThKZOzOxzXy48da+No7HZaMw=="],
 
     "@eslint/plugin-kit": ["@eslint/plugin-kit@0.7.3", "", { "dependencies": { "@eslint/core": "^1.2.1", "levn": "^0.4.1" } }, "sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q=="],
+
+    "@four-bytes/four-ai-coreset": ["@four-bytes/four-ai-coreset@git+ssh://git@github.com/four-bytes/four-ai-coreset.git#888c07556816ad0b46c6974ca1e9f5349be089cb", {}, "888c07556816ad0b46c6974ca1e9f5349be089cb"],
 
     "@four-bytes/opencode-plugin-lib": ["@four-bytes/opencode-plugin-lib@github:four-bytes/four-opencode-plugin-lib#bac82c4", { "peerDependencies": { "@opencode-ai/plugin": ">=1.16.0", "@opentui/core": ">=0.4.1", "@opentui/solid": ">=0.4.5", "solid-js": ">=1.9.0" }, "optionalPeers": ["@opentui/core", "@opentui/solid", "solid-js"] }, "four-bytes-four-opencode-plugin-lib-bac82c4", "sha512-zMkqppBoflgtPMQthXrg3HwU6IVIw4FZG7xdxCkNFLcbltt3q3Y5Z0i4krYZHXhaIES2jVUv9jpza6l5Qpt1iA=="],
 

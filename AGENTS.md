@@ -3,7 +3,7 @@
 ## Pointer
 - Meta-repo: `~/four-opencode-plugins/`
 - Repo: `four-bytes/four-mcp-supertools`
-- Package: `@four-bytes/four-mcp-supertools` v0.22.2
+- Package: `@four-bytes/four-mcp-supertools` v0.22.3
 - Build: `bun run build` → `dist/four-opencode-supertools.js`, `dist/mcp.js`, `dist/cli.js`
 - Claude Code plugin: `claude-plugin/` (bundle committed in `claude-plugin/server/`; `bun run sync:claude-plugin` / `bun run check:claude-plugin`)
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
@@ -103,11 +103,11 @@ The Claude Code plugin `four-supertools` lives in `claude-plugin/` inside this r
 - `claude-plugin/server/` — **committed** self-contained bundle: `mcp.js`, `web-tree-sitter.wasm`, `tree-sitter-php.wasm` (plus any relative chunk imports) and `BUNDLE.json` (`package`, `version`, `commit`, `builtAt`, per-file `sha256`). `commit` is the source HEAD the build ran from (working tree may be dirty). **Never edit it by hand** — the next sync overwrites it and the gate rejects a changed hash.
 - `claude-plugin/README.md` — purpose, install, permissions, namespacing, launch line, update/gate instructions.
 
-Scripts (run from repo root):
+Scripts (run from repo root), thin wrappers around `@four-bytes/four-ai-coreset/claude-plugin` v0.2.1 (git+ssh devDependency; no duplicated check/sync logic here):
 
-- `bun run sync:claude-plugin` (`scripts/sync-claude-plugin.ts [checkout]`) — runs `bun run build` in the checkout (requires a git checkout with a HEAD commit), stages the runtime files + `BUNDLE.json` in a temp dir and swaps `claude-plugin/server/` atomically (stale files removed, backup restored on swap failure). Order: bump versions → run sync (records the current HEAD) → commit code + bundle; `BUNDLE.commit` is therefore usually the parent commit, not the commit containing the bundle.
-- `bun run check:claude-plugin` (`scripts/check-claude-plugin.ts`) — static manifest/`.mcp.json` (args exactly the launch vector)/BUNDLE checks with per-file hashes, freshness against a fresh build, live stdio sessions (wait for the `initialize` reply before `notifications/initialized` + `tools/list`/`tools/call`; exactly `gate_run`, `gate_verify`, `lint_file`, `run_tests`) and live `gate_verify` on a temp git repo (`missing`).
-- `bun scripts/check-claude-plugin.ts --selftest` — four negative copies (tampered bundle, absolute `args[0]`, `--groups auto`, extra `--root`) must fail with their markers.
+- `bun run sync:claude-plugin` (`scripts/sync-claude-plugin.ts`, no checkout argument — extra arguments exit 2) — wrapper around `syncBundle`: always builds and writes this repo's `claude-plugin/` (runs `bun run build`, requires a git checkout with a HEAD commit), stages the runtime files + `BUNDLE.json` in a temp dir and swaps `claude-plugin/server/` with a backup/restore on swap failure (not atomic; stale files removed). Order: bump versions → run sync (records the current HEAD) → commit code + bundle; `BUNDLE.commit` is therefore usually the parent commit, not the commit containing the bundle.
+- `bun run check:claude-plugin` (`scripts/check-claude-plugin.ts`) — wrapper around `checkPluginLive` with the repo's options (`listToolsFormat: 'names'`, tool vector `tests/fixtures/claude-plugin-tools.txt`, bundle files, live session): static manifest/`.mcp.json` (args exactly the launch vector, no `env`/`timeout`)/BUNDLE checks with per-file hashes, freshness against a fresh build, `--list-tools` vector, live stdio sessions (wait for the `initialize` reply before `notifications/initialized` + `tools/list`/`tools/call`; exactly `gate_run`, `gate_verify`, `lint_file`, `run_tests`) and live `gate_verify` on a temp git repo (`missing`).
+- `bun scripts/check-claude-plugin.ts --selftest` — wrapper around `runSelftestLive` with four negative scenarios (tampered bundle, absolute `args[0]`, `--groups auto`, extra `--root`); each must fail with its marker.
 
 The repo gate is pinned in root `.supertools.json` with explicit `gate.steps` (lockfile, lint, typecheck, `claude-plugin` → `bun run check:claude-plugin`, tests), so a stale bundle blocks `gate_run`.
 
@@ -116,5 +116,6 @@ The repo gate is pinned in root `.supertools.json` with explicit `gate.steps` (l
 - `@modelcontextprotocol/sdk` 1.32.2 (exact pin; MCP entry `src/mcp.ts`)
 - `web-tree-sitter` + `tree-sitter-php` (AST tools; wasm copied into `dist/` by the build)
 - Bun runtime, ESM modules
+- `@four-bytes/four-ai-coreset` `v0.2.1` (`git+ssh://git@github.com/four-bytes/four-ai-coreset.git#v0.2.1`, devDependency) — shared `./claude-plugin` library (`checkPluginLive`, `runSelftestLive`, `syncBundle`) behind the two wrapper scripts above
 
 - **Console logging:** Plugins MUST use `_client?.app?.log()` for all logging in plugin mode — `console.log` / `console.warn` / `console.error` is ONLY permitted for the initial startup `"init"` message. Console output in plugin mode breaks the terminal UI.

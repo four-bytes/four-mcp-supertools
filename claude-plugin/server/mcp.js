@@ -14751,7 +14751,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@four-bytes/four-mcp-supertools",
-    version: "0.22.2",
+    version: "0.22.3",
     description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
     type: "module",
     bin: {
@@ -14797,6 +14797,7 @@ var init_package = __esm(() => {
     },
     devDependencies: {
       "@eslint/js": "^10.0.1",
+      "@four-bytes/four-ai-coreset": "git+ssh://git@github.com/four-bytes/four-ai-coreset.git#v0.2.1",
       "@types/bun": "~1.3.14",
       "@typescript-eslint/eslint-plugin": "8.62.1",
       "@typescript-eslint/parser": "8.61.0",

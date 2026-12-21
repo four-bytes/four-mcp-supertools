@@ -1,0 +1,4 @@
+gate_run
+gate_verify
+lint_file
+run_tests
