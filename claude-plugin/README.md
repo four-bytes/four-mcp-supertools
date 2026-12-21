@@ -4,17 +4,19 @@
 > `gate_run`, `gate_verify`, `lint_file`, `run_tests` — from a bundled self-contained server.
 
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
-[![status](https://img.shields.io/badge/status-v0.22.2-yellow)](#status)
+[![status](https://img.shields.io/badge/status-v0.22.3-yellow)](#status)
 [![runtime](https://img.shields.io/badge/runtime-bun-orange)](https://bun.sh)
 
 ## Status
 
-**v0.22.2.** The Claude Code plugin was introduced in v0.21.0: a manifest, one
+**v0.22.3.** The Claude Code plugin was introduced in v0.21.0: a manifest, one
 `.mcp.json` server entry and the server it launches. Since then: v0.21.1 gate
 detection fixes, v0.22.0 per-step gate logs, v0.22.1 `.supertools.json` reload on
-stat changes, v0.22.2 review follow-ups. `server/` is a committed copy of the
+stat changes, v0.22.2 review follow-ups, v0.22.3 plugin scripts moved onto the
+shared `@four-bytes/four-ai-coreset/claude-plugin` v0.2.1 library as thin
+wrappers. `server/` is a committed copy of the
 `four-mcp-supertools` build: `mcp.js`, the two tree-sitter wasm files and
-`server/BUNDLE.json` recording `package`, `version` (`0.22.2`), `commit`,
+`server/BUNDLE.json` recording `package`, `version` (`0.22.3`), `commit`,
 `builtAt` and a SHA-256 per bundled file. The plugin manifest's `version` equals
 `package.json`'s version.
 
@@ -108,13 +110,16 @@ bun run check:claude-plugin           # local gate
 bun scripts/check-claude-plugin.ts --selftest
 ```
 
-`sync-claude-plugin.ts` runs `bun run build` in the checkout (default: the repo
-root), stages `dist/mcp.js` plus its runtime files (`web-tree-sitter.wasm`,
-`tree-sitter-php.wasm`, and recursively any relative chunk imports) and
-`BUNDLE.json` in a temp directory, then swaps `claude-plugin/server/` atomically
-(restoring the backup on swap failure) so stale files from an older build
-disappear and a failed sync leaves the existing bundle untouched. It requires a
-git checkout with a HEAD commit (no `commit: null`).
+`sync-claude-plugin.ts` is a thin wrapper around `syncBundle` from
+`@four-bytes/four-ai-coreset/claude-plugin` v0.2.1. It runs `bun run build` in
+the checkout (default: the repo root), stages `dist/mcp.js` plus its runtime
+files (`web-tree-sitter.wasm`, `tree-sitter-php.wasm`, and recursively any
+relative chunk imports) and `BUNDLE.json` in a temp directory, then swaps
+`claude-plugin/server/` by renaming the old directory to a backup and moving the
+staging directory into place, restoring the backup on swap failure (backup and
+restore, not an atomic swap) so stale files from an older build disappear and a
+failed sync leaves the existing bundle untouched. It requires a git checkout
+with a HEAD commit (no `commit: null`).
 
 `BUNDLE.json` `commit` is the source HEAD the build ran from (the working tree
 may be dirty). Order: bump versions → run sync (records the current HEAD) →
@@ -134,25 +139,32 @@ bun run check:claude-plugin              # the gate
 bun scripts/check-claude-plugin.ts --selftest   # the gate's own negative tests
 ```
 
-The gate verifies:
+`check-claude-plugin.ts` is a thin wrapper around `checkPluginLive` and
+`runSelftestLive` from `@four-bytes/four-ai-coreset/claude-plugin` v0.2.1; the
+check logic lives in the shared library. The gate verifies:
 
 - **Static:** the manifest (`four-supertools`, semver version equal to
   `package.json`, Apache-2.0, author "Four Bytes"), `.mcp.json` exactly one
   `four-supertools` server with the launch line above (args exactly the three
-  expected entries), no absolute path, no `--groups`, no `timeout`; `BUNDLE.json`
-  fields, safe file names, 64-hex sha256 per file, matching hashes and no
-  unlisted file in `server/`.
+  expected entries), no absolute path, no `--groups`, no `timeout`, no `env`;
+  `BUNDLE.json` fields, safe file names, 64-hex sha256 per file, matching hashes,
+  the three bundle files are listed and no unlisted file in `server/`.
 - **Freshness:** runs `bun run build` and requires every bundled file to match the
   freshly built `dist/<file>` — a stale bundle is red.
+- **`--list-tools`:** runs the bundled server with `--list-tools` against a temp
+  root and compares its names to `tests/fixtures/claude-plugin-tools.txt`
+  (`listToolsFormat: 'names'`, order-sensitive, no header).
 - **Live 1:** launches the real `${…}`-substituted `.mcp.json` command over stdio
-  and requires `initialize` + `tools/list` to return server `four-mcp-supertools`
-  and exactly `gate_run`, `gate_verify`, `lint_file`, `run_tests`.
+  and requires `initialize` (with a non-empty `protocolVersion`) + `tools/list`
+  to return server `four-mcp-supertools` and exactly `gate_run`, `gate_verify`,
+  `lint_file`, `run_tests`.
 - **Live 2:** calls `gate_verify` against an empty temporary git repo and requires
   a non-error result starting with `missing`.
-- **`--selftest`:** copies the repo four times into a temp dir and requires the
-  gate to fail on a tampered `server/mcp.js` (`bundle hash mismatch`), an absolute
-  `args[0]` (`args[0] is`), a `--groups auto` launch (`--groups`) and an extra
-  `--root` launch (`args are exactly`).
+- **`--selftest`:** through `runSelftestLive`, copies the repo four times into a
+  temp dir and requires the gate to fail on a tampered `server/mcp.js`
+  (`bundle hash mismatch`), an absolute `args[0]` (`args[0] is`), a
+  `--groups auto` launch (`--groups`) and an extra `--root` launch
+  (`args are exactly`).
 
 The repository's own gate (`.supertools.json` in the repo root) includes
 `bun run check:claude-plugin` as the `claude-plugin` step, so a stale bundle

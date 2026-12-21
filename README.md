@@ -79,8 +79,11 @@ The plugin bundle under `claude-plugin/server/` is a committed copy (the
 marketplace `git-subdir` source does a sparse checkout and never builds); never
 edit it by hand. Refresh it with `bun scripts/sync-claude-plugin.ts`, then run
 `bun run check:claude-plugin` and
-`bun scripts/check-claude-plugin.ts --selftest`. Details, namespacing, launch
-line and the gate: [claude-plugin/README.md](claude-plugin/README.md).
+`bun scripts/check-claude-plugin.ts --selftest`. Both scripts are thin wrappers
+around `@four-bytes/four-ai-coreset/claude-plugin` v0.2.1 (`checkPluginLive`,
+`runSelftestLive`, `syncBundle`); the shared logic lives in that git+ssh
+devDependency. Details, namespacing, launch line and the gate:
+[claude-plugin/README.md](claude-plugin/README.md).
 
 ## Tools
 
@@ -263,7 +266,7 @@ PHP steps run with `XDEBUG_MODE=off`.
 {
   "version": 1,
   "tool": "gate_run",
-  "toolVersion": "0.22.2",
+  "toolVersion": "0.22.3",
   "fingerprint": "<sha256>",
   "head": "<sha|null>",
   "gatedAt": "2026-12-09T12:00:00.000Z",
