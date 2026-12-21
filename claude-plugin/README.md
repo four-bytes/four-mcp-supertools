@@ -111,8 +111,9 @@ bun scripts/check-claude-plugin.ts --selftest
 ```
 
 `sync-claude-plugin.ts` is a thin wrapper around `syncBundle` from
-`@four-bytes/four-ai-coreset/claude-plugin` v0.2.1. It runs `bun run build` in
-the checkout (default: the repo root), stages `dist/mcp.js` plus its runtime
+`@four-bytes/four-ai-coreset/claude-plugin` v0.2.1. It has no checkout argument;
+it always builds and writes this repo's `claude-plugin/` (extra arguments exit
+2). It runs `bun run build`, stages `dist/mcp.js` plus its runtime
 files (`web-tree-sitter.wasm`, `tree-sitter-php.wasm`, and recursively any
 relative chunk imports) and `BUNDLE.json` in a temp directory, then swaps
 `claude-plugin/server/` by renaming the old directory to a backup and moving the
