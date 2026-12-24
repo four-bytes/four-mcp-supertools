@@ -16319,7 +16319,8 @@ function listWorktrees(commonDir, top) {
       LC_ALL: "C",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_OPTIONAL_LOCKS: "0"
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_LAZY_FETCH: "1"
     },
     stdout: "pipe",
     stderr: "ignore",
@@ -16371,32 +16372,37 @@ function realLocation(path) {
   return candidate;
 }
 function userFolders(project) {
+  const none = { file: "", folders: [] };
   const home = process.env.HOME || homedir2();
   const configHome = process.env.XDG_CONFIG_HOME;
   const file2 = realLocation(join12(configHome && isAbsolute2(configHome) ? configHome : join12(home, ".config"), "four-mcp-supertools", "config.json"));
   const realHome = realLocation(home);
   if (file2 === null || project !== realHome && isWithin(project, file2))
-    return [];
+    return none;
   let listed;
   try {
     listed = JSON.parse(readFileSync11(file2, "utf8"))?.lsp?.allowedFolders;
   } catch {
-    return [];
+    return none;
   }
   if (!Array.isArray(listed))
-    return [];
-  return listed.flatMap((entry) => {
+    return none;
+  const folders = listed.flatMap((entry) => {
     if (typeof entry !== "string")
       return [];
     const path = entry.startsWith("~/") ? join12(home, entry.slice(2)) : entry;
     const location = isAbsolute2(path) ? realLocation(path) : null;
     return location === null ? [] : [location];
   });
+  return { file: file2, folders };
+}
+function holdsHome(dir) {
+  const home = realLocation(process.env.HOME || homedir2());
+  return home !== null && isWithin(dir, home);
 }
 function usableTop(context) {
   const top = gitTopLevel(context);
-  const home = realLocation(process.env.HOME || homedir2());
-  return top !== null && home !== null && isWithin(top, home) ? null : top;
+  return top !== null && holdsHome(top) ? null : top;
 }
 function isBelow(dir, path) {
   const realDir = realLocation(resolve10(dir));
@@ -16410,6 +16416,24 @@ function projectFilter(root) {
   let top;
   let listed;
   let worktrees;
+  const checkout = () => {
+    if (top === undefined)
+      top = usableTop(context);
+    return top;
+  };
+  const counted = () => {
+    const own = checkout();
+    worktrees ??= own === null ? [] : verifiedWorktrees(own).filter((dir) => !holdsHome(dir));
+    return worktrees;
+  };
+  const allowed = () => {
+    if (listed)
+      return listed;
+    const { file: file2, folders } = userFolders(checkout() ?? context);
+    const fromProject = folders.length > 0 && counted().some((dir) => isWithin(dir, file2));
+    listed = fromProject ? [] : folders;
+    return listed;
+  };
   return (path) => {
     if (resolve10(path) !== path)
       return false;
@@ -16419,15 +16443,10 @@ function projectFilter(root) {
     const inside = (dir) => isWithin(dir, target);
     if (inside(context))
       return true;
-    if (top === undefined)
-      top = usableTop(context);
-    if (top !== null && inside(top))
+    const own = checkout();
+    if (own !== null && inside(own))
       return true;
-    listed ??= userFolders(top ?? context);
-    if (listed.some(inside))
-      return true;
-    worktrees ??= top === null ? [] : verifiedWorktrees(top);
-    return worktrees.some(inside);
+    return allowed().some(inside) || counted().some(inside);
   };
 }
 function isInProject(root, path) {
@@ -18793,7 +18812,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
 }
 function createLspCodeActionTool(context = {}) {
   return tool({
-    description: "List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic \u2014 any language with a registered LSP server. Returns compact path:line references, never full file contents.",
+    description: "List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic \u2014 any language with a registered LSP server. Returns compact path:line references, never full file contents. A stopped apply call may already have written the own edit of the action.",
     args: {
       filePath: z.string().describe("Absolute file path"),
       mode: z.enum(["list", "apply"]).default("list").describe("list available actions, or apply one selected action"),

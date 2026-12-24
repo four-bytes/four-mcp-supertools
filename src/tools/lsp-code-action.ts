@@ -460,7 +460,7 @@ async function executeLspCodeAction(
 export function createLspCodeActionTool(context: CodeActionToolContext = {}): ToolDefinition {
   return tool({
     description:
-      'List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic — any language with a registered LSP server. Returns compact path:line references, never full file contents.',
+      'List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic — any language with a registered LSP server. Returns compact path:line references, never full file contents. A stopped apply call may already have written the own edit of the action.',
     args: {
       filePath: z.string().describe('Absolute file path'),
       mode: z

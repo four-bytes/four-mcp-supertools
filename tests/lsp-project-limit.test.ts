@@ -160,6 +160,26 @@ describe('project limit: checkout and worktrees', () => {
     }
   });
 
+  it('drops a main checkout that holds the home directory', () => {
+    for (const home of [repo, join(repo, 'sub', 'me')]) {
+      mkdirSync(home, { recursive: true });
+      process.env.HOME = home;
+      expect(isInProject(tree, join(repo, 'a.ts'))).toBe(false);
+      expect(isInProject(tree, join(tree, 'a.ts'))).toBe(true);
+    }
+  });
+
+  it('drops a linked worktree that holds the home directory', () => {
+    const second = join(base, 'second');
+    git(repo, 'worktree', 'add', '-q', second);
+    for (const home of [tree, join(tree, 'sub', 'me')]) {
+      mkdirSync(home, { recursive: true });
+      process.env.HOME = home;
+      expect(isInProject(repo, join(tree, 'a.ts'))).toBe(false);
+      expect(isInProject(repo, join(second, 'a.ts'))).toBe(true);
+    }
+  });
+
   it('lets a tool work in a worktree, also as its base directory', async () => {
     const ctx = { directory: join(repo, 'sub'), abort: new AbortController().signal } as never;
     const run = async (args: Record<string, unknown>) =>
@@ -282,6 +302,13 @@ describe("project limit: the user's own list", () => {
   it('skips relative and non-string entries', () => {
     allow(['../other', '.', 7]);
     expectClosed(repo);
+  });
+
+  it('is never read from inside a worktree of the repository', () => {
+    allow([other], join(tree, '.config'));
+    process.env.XDG_CONFIG_HOME = join(tree, '.config');
+    expect(isInProject(repo, join(other, 'a.ts'))).toBe(false);
+    expect(isInProject(join(repo, 'sub'), join(other, 'a.ts'))).toBe(false);
   });
 
   it('is not read by a session in a folder above the home directory', () => {

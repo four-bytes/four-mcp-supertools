@@ -45,7 +45,8 @@ function realLocation(path: string): string | null {
  * `lsp.allowedFolders` of the user's config. Never read from a file that lies in
  * the project; a session in the home directory itself is the exception.
  */
-function userFolders(project: string): string[] {
+function userFolders(project: string): { file: string; folders: string[] } {
+  const none = { file: '', folders: [] };
   const home = process.env.HOME || homedir();
   const configHome = process.env.XDG_CONFIG_HOME;
   const file = realLocation(
@@ -56,33 +57,41 @@ function userFolders(project: string): string[] {
     )
   );
   const realHome = realLocation(home);
-  if (file === null || (project !== realHome && isWithin(project, file))) return [];
+  if (file === null || (project !== realHome && isWithin(project, file))) return none;
 
   let listed: unknown;
   try {
     listed = JSON.parse(readFileSync(file, 'utf8'))?.lsp?.allowedFolders;
   } catch {
-    return [];
+    return none;
   }
-  if (!Array.isArray(listed)) return [];
+  if (!Array.isArray(listed)) return none;
 
-  return listed.flatMap((entry) => {
+  const folders = listed.flatMap((entry) => {
     if (typeof entry !== 'string') return [];
     const path = entry.startsWith('~/') ? join(home, entry.slice(2)) : entry;
     const location = isAbsolute(path) ? realLocation(path) : null;
     return location === null ? [] : [location];
   });
+  return { file, folders };
 }
 
 /**
- * The checkout around the context directory, unless it holds the home directory
- * (a dotfiles repository, or one at `/`): that would open everything, so git
- * then widens nothing.
+ * A checkout holding the home directory (a dotfiles repository, or one at `/`)
+ * would open everything, so it never widens the limit.
+ */
+function holdsHome(dir: string): boolean {
+  const home = realLocation(process.env.HOME || homedir());
+  return home !== null && isWithin(dir, home);
+}
+
+/**
+ * The checkout around the context directory. None when it holds the home
+ * directory: git then widens nothing.
  */
 function usableTop(context: string): string | null {
   const top = gitTopLevel(context);
-  const home = realLocation(process.env.HOME || homedir());
-  return top !== null && home !== null && isWithin(top, home) ? null : top;
+  return top !== null && holdsHome(top) ? null : top;
 }
 
 /** True when `path` really lies at or below `dir`. */
@@ -104,6 +113,24 @@ export function projectFilter(root: string): (path: string) => boolean {
   let listed: string[] | undefined;
   let worktrees: string[] | undefined;
 
+  const checkout = (): string | null => {
+    if (top === undefined) top = usableTop(context);
+    return top;
+  };
+  const counted = (): string[] => {
+    const own = checkout();
+    worktrees ??= own === null ? [] : verifiedWorktrees(own).filter((dir) => !holdsHome(dir));
+    return worktrees;
+  };
+  // A list lying in one of the worktrees is the project's own, not the user's.
+  const allowed = (): string[] => {
+    if (listed) return listed;
+    const { file, folders } = userFolders(checkout() ?? context);
+    const fromProject = folders.length > 0 && counted().some((dir) => isWithin(dir, file));
+    listed = fromProject ? [] : folders;
+    return listed;
+  };
+
   return (path) => {
     // Callers open the path as given, so only the checked, normal form counts.
     if (resolve(path) !== path) return false;
@@ -112,13 +139,10 @@ export function projectFilter(root: string): (path: string) => boolean {
     const inside = (dir: string): boolean => isWithin(dir, target);
     if (inside(context)) return true;
 
-    if (top === undefined) top = usableTop(context);
-    if (top !== null && inside(top)) return true;
-    listed ??= userFolders(top ?? context);
-    if (listed.some(inside)) return true;
-    // Asked last: the only step that starts a process.
-    worktrees ??= top === null ? [] : verifiedWorktrees(top);
-    return worktrees.some(inside);
+    const own = checkout();
+    if (own !== null && inside(own)) return true;
+    // The worktrees come last: listing them starts a process.
+    return allowed().some(inside) || counted().some(inside);
   };
 }
 

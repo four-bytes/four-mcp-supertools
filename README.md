@@ -149,6 +149,8 @@ The LSP tools and `file_outline` open and write only files of the project: the s
 { "lsp": { "allowedFolders": ["~/shared-code"] } }
 ```
 
+A worktree or allowed folder passed as `directory` brings its own `.supertools.json`, which can name the language server command to run.
+
 `lsp_code_action` is language-agnostic and prints one line per action. Typical kinds: Go — `refactor.extract.function`/`.variable` and `quickfix` stub methods; Rust — `refactor.extract.function` and fill match arms; TypeScript/JavaScript — `refactor.extract.function`/`.constant` and `source.organizeImports`. Apply with `index`, exact `title` or exact `kind`; `dryRun` returns the diff summary without writing.
 
 ### Symfony (3)
