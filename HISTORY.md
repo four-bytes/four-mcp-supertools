@@ -2,6 +2,15 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Dependencies updated (#180): `@modelcontextprotocol/sdk` 1.32.3, `@opencode-ai/plugin` 1.19.6, minimum versions for some transitive packages in `overrides`; plugin bundle rebuilt.
+- `@opencode/plugin` is no longer a dependency: its only runtime use was an identity helper. The V2 setup is typed by hand in `src/lib/v2-adapter.ts` and no longer checked against upstream types.
+
+### Added
+- `audit` is the last gate step of this repository (`bun run audit:gate`): it fails on critical or high advisories, and without a registry report it fails as `audit SKIPPED` instead of passing.
+
 ## [0.22.3] - 2026-12-21
 
 ### Changed
