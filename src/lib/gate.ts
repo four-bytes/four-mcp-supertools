@@ -40,6 +40,10 @@ export interface GateStepResult {
   logLines?: number;
   /** Reason the step log could not be written; tool output only, stripped from the stamp. */
   logError?: string;
+  /** What was run; missing in stamps written by older versions. */
+  command?: string[];
+  /** The step was stopped at its time limit, which is not the same as a failed check. */
+  timedOut?: boolean;
 }
 
 export interface GateStamp {
@@ -51,6 +55,8 @@ export interface GateStamp {
   gatedAt: string;
   overall: 'green' | 'red';
   steps: GateStepResult[];
+  /** Checks this stamp does not cover, one sentence each. */
+  notRun?: string[];
 }
 
 export type GateVerifyState = 'fresh-green' | 'fresh-red' | 'stale' | 'missing';
@@ -166,6 +172,22 @@ export function stampPath(gitDir: string): string {
   return join(gitDir, GATE_STAMP_FILE);
 }
 
+function isStringList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/** The parts gate_verify walks over; a wrong shape there would throw. */
+function isStampStep(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const { name, ok, command } = value as Record<string, unknown>;
+  // command came later than the other fields; an older stamp has none.
+  return (
+    typeof name === 'string' &&
+    typeof ok === 'boolean' &&
+    (command === undefined || isStringList(command))
+  );
+}
+
 function isStamp(value: unknown): value is GateStamp {
   if (typeof value !== 'object' || value === null) return false;
   const stamp = value as Record<string, unknown>;
@@ -177,7 +199,9 @@ function isStamp(value: unknown): value is GateStamp {
     (stamp.head === null || typeof stamp.head === 'string') &&
     typeof stamp.gatedAt === 'string' &&
     (stamp.overall === 'green' || stamp.overall === 'red') &&
-    Array.isArray(stamp.steps)
+    Array.isArray(stamp.steps) &&
+    stamp.steps.every(isStampStep) &&
+    (stamp.notRun === undefined || isStringList(stamp.notRun))
   );
 }
 
@@ -305,6 +329,45 @@ export const NO_TEST_RUNNER_REASON = 'no test runner detected — set .supertool
 export interface GateDetection {
   steps: GateStep[];
   testsSkipped?: string;
+  /** Checks auto-detection had to leave out or weaken, one sentence each. */
+  notRun?: string[];
+}
+
+export interface GateDetectOptions {
+  /** Runs the race detector probe; tests replace it. */
+  probe?: GateRunner;
+}
+
+const RACE_PROBE_TIMEOUT_MS = 300_000;
+
+/**
+ * Null when `go test -race` can be used, else why not. It builds and runs a
+ * race test binary of a tiny standard package, because cgo being enabled or a
+ * compiler being on PATH does not prove that one links and starts. The answer is
+ * "no" only when the same run without -race passes: a broken toolchain or a
+ * probe that ran into its limit keeps -race, so the tests step shows the error
+ * instead of the race run being dropped.
+ */
+async function raceUnavailableReason(cwd: string, probe: GateRunner): Promise<string | null> {
+  const options = {
+    cwd,
+    env: { ...(process.env as Record<string, string>) },
+    timeoutMs: RACE_PROBE_TIMEOUT_MS,
+  };
+  const args = ['-run=^$', 'unicode/utf8'];
+  try {
+    const race = await probe(['go', 'test', '-race', ...args], options);
+    if (race.exitCode === 0 || race.timedOut) return null;
+    const plain = await probe(['go', 'test', ...args], options);
+    if (plain.exitCode !== 0) return null;
+    const lines = race.output.split('\n').map((line) => line.trim());
+    return (
+      lines.find((line) => line !== '' && !line.startsWith('#') && !line.startsWith('FAIL')) ??
+      `the probe exited with code ${race.exitCode}`
+    );
+  } catch {
+    return null;
+  }
 }
 
 const DENO_SCAN_SKIP_DIRS = new Set([
@@ -379,13 +442,18 @@ function hasBunProjectMarker(dir: string): boolean {
  * non-empty `configSteps` replaces auto-detection completely (and never reports
  * skipped tests).
  */
-export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise<GateDetection> {
+export async function detectGate(
+  cwd: string,
+  configSteps?: GateStep[],
+  options: GateDetectOptions = {}
+): Promise<GateDetection> {
   if (configSteps && configSteps.length > 0) {
     return { steps: configSteps.map(cloneStep) };
   }
 
   const dir = resolve(cwd);
   const steps: GateStep[] = [];
+  const notRun: string[] = [];
 
   const isPhp = isFile(join(dir, 'composer.json'));
   const denoRoot = findDenoRoot(dir);
@@ -397,6 +465,39 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
   const pkg = readPackage(dir);
   const scripts = pkg?.scripts ?? {};
   const hasLintScript = typeof scripts.lint === 'string' && scripts.lint.trim().length > 0;
+
+  // One language gets the static analysis and tests; name the ones it pushes out.
+  const winner = isPhp ? 'PHP' : isDeno ? 'Deno' : isGo ? 'Go' : isRust ? 'Rust' : null;
+  for (const [language, marker, present] of [
+    ['Go', 'go.mod', isGo],
+    ['Rust', 'Cargo.toml', isRust],
+  ] as const) {
+    if (present && winner !== language) {
+      notRun.push(
+        `no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only — list the ${language} commands in .supertools.json gate.steps`
+      );
+    }
+  }
+  // Deno lint can still run under PHP, so only the other two checks are named.
+  if (isDeno && winner !== 'Deno') {
+    notRun.push(
+      `no Deno typecheck or tests: a Deno config is present, but auto-detection runs the ${winner} checks instead — list the Deno commands in .supertools.json gate.steps`
+    );
+  }
+  if (winner !== null) {
+    // What a package project would have got: its typecheck, and at least bun test.
+    const hasTypecheckScript =
+      typeof scripts.typecheck === 'string' && scripts.typecheck.trim().length > 0;
+    const dropped = [
+      ...(hasTypecheckScript || findTsconfigRoot(dir) !== null ? ['typecheck'] : []),
+      ...(hasBunProjectMarker(dir) ? ['tests'] : []),
+    ];
+    if (dropped.length > 0) {
+      notRun.push(
+        `no TypeScript/package.json ${dropped.join(' or ')}: auto-detection runs the ${winner} checks instead — list the commands in .supertools.json gate.steps`
+      );
+    }
+  }
 
   const vendorPint = isPhp ? findVendorBinary('pint', dir) : null;
   const vendorPhpstan = isPhp ? findVendorBinary('phpstan', dir) : null;
@@ -436,16 +537,26 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
         cwd: dir,
         env: { XDEBUG_MODE: 'off' },
       });
+    } else {
+      notRun.push('no static analysis: vendor/bin/phpstan not found');
     }
   } else if (isDeno && denoRoot) {
     const entry = denoEntry(denoRoot);
     if (entry) {
       steps.push({ name: 'typecheck', command: ['deno', 'check', entry], cwd: denoRoot });
+    } else {
+      notRun.push(
+        'no typecheck: no entry file for deno check (deno.json exports, mod.ts, main.ts, src/main.ts)'
+      );
     }
   } else if (isGo) {
     steps.push({ name: 'go-build', command: ['go', 'build', './...'], cwd: dir });
-    if (Bun.which('golangci-lint')) {
+    steps.push({ name: 'go-vet', command: ['go', 'vet', './...'], cwd: dir });
+    // PATH as the steps get it; without the option Bun reads the one it started with.
+    if (Bun.which('golangci-lint', { PATH: process.env.PATH ?? '' })) {
       steps.push({ name: 'golangci', command: ['golangci-lint', 'run', './...'], cwd: dir });
+    } else {
+      notRun.push('no golangci-lint run: golangci-lint is not on PATH');
     }
   } else if (isRust) {
     steps.push({
@@ -499,7 +610,15 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
     steps.push({ name: 'tests', command: ['deno', 'test'], cwd: denoRoot });
     testsAdded = true;
   } else if (isGo) {
-    steps.push({ name: 'tests', command: ['go', 'test', './...'], cwd: dir });
+    // No -count=1: an unchanged package may be answered from the test cache.
+    const noRace = await raceUnavailableReason(dir, options.probe ?? defaultGateRunner);
+    if (noRace !== null) {
+      notRun.push(
+        `no race run: -race does not work here (${noRace}); the tests step is plain go test`
+      );
+    }
+    const race = noRace === null ? ['-race'] : [];
+    steps.push({ name: 'tests', command: ['go', 'test', ...race, './...'], cwd: dir });
     testsAdded = true;
   } else if (isRust) {
     steps.push({ name: 'tests', command: ['cargo', 'test'], cwd: dir, timeoutMs: 600_000 });
@@ -525,7 +644,11 @@ export async function detectGate(cwd: string, configSteps?: GateStep[]): Promise
     testsAdded = true;
   }
 
-  return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
+  return {
+    steps,
+    ...(testsAdded ? {} : { testsSkipped: NO_TEST_RUNNER_REASON }),
+    ...(notRun.length > 0 ? { notRun } : {}),
+  };
 }
 
 /**
@@ -549,6 +672,8 @@ export interface GateCommandOptions {
 export interface GateCommandResult {
   exitCode: number | null;
   output: string;
+  /** The runner stopped the command because it reached its time limit. */
+  timedOut?: boolean;
 }
 
 export type GateRunner = (
@@ -565,7 +690,9 @@ export const defaultGateRunner: GateRunner = async (command, options) => {
   });
 
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   const timer = setTimeout(() => {
+    timedOut = true;
     proc.kill();
     killTimer = setTimeout(() => {
       proc.kill(9);
@@ -578,7 +705,7 @@ export const defaultGateRunner: GateRunner = async (command, options) => {
       new Response(proc.stderr).text(),
     ]);
     const exitCode = await proc.exited;
-    return { exitCode, output: `${stdout}${stderr}` };
+    return { exitCode, output: `${stdout}${stderr}`, ...(timedOut ? { timedOut } : {}) };
   } finally {
     clearTimeout(timer);
     if (killTimer !== undefined) clearTimeout(killTimer);
@@ -592,6 +719,8 @@ export interface GateRunOptions {
   now?: () => Date;
   /** Set when auto-detection found no test runner, so the overall gate is incomplete. */
   testsSkipped?: string;
+  /** Checks auto-detection left out, recorded in the stamp. */
+  notRun?: string[];
 }
 
 export interface GateRunResult {
@@ -600,6 +729,8 @@ export interface GateRunResult {
   stamp: GateStamp | null;
   stampPath: string | null;
   testsSkipped?: string;
+  /** Everything the run does not cover, as written to the stamp. */
+  notRun?: string[];
   error?: string;
 }
 
@@ -659,9 +790,24 @@ function stampStep(step: GateStepResult): GateStepResult {
     ok: step.ok,
     durationMs: step.durationMs,
     exitCode: step.exitCode,
+    ...(step.command !== undefined ? { command: step.command } : {}),
+    ...(step.timedOut ? { timedOut: true } : {}),
     ...(step.detail !== undefined ? { detail: step.detail } : {}),
     ...(step.log !== undefined ? { log: step.log } : {}),
   };
+}
+
+/** First detail lines of a step that reached its time limit. */
+function timeoutNotice(step: GateStep, timeoutMs: number, output: string): string[] {
+  const reported = /^\s*--- FAIL:|WARNING: DATA RACE/m.test(output);
+  return [
+    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms; ${
+      reported
+        ? 'the output up to then already reports failures'
+        : 'no test failure was reported up to then'
+    }.`,
+    'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).',
+  ];
 }
 
 export async function runGate(steps: GateStep[], options: GateRunOptions): Promise<GateRunResult> {
@@ -717,22 +863,26 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     const startedAt = Date.now();
     let exitCode: number | null;
     let output: string;
+    let timedOut = false;
+    const timeoutMs = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
 
     try {
       const result = await runner(step.command, {
         cwd: step.cwd ?? options.cwd,
         env: { ...(process.env as Record<string, string>), ...(step.env ?? {}) },
-        timeoutMs: step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+        timeoutMs,
       });
       exitCode = result.exitCode;
       output = result.output;
+      timedOut = result.timedOut === true;
     } catch (error) {
       exitCode = null;
       output = error instanceof Error ? error.message : String(error);
     }
 
     const durationMs = Date.now() - startedAt;
-    const ok = exitCode === 0;
+    // A command that was stopped proves nothing, whatever it exits with.
+    const ok = exitCode === 0 && !timedOut;
 
     // Full combined stdout+stderr per executed step (green and red), inside the
     // resolved git dir so worktrees write to their real git directory (#196).
@@ -747,17 +897,22 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
       logError = error instanceof Error ? error.message : String(error);
     }
 
+    // Head lines take their share of the tail, so gate_run's 20-line view
+    // never cuts them off (#163).
+    const head = [
+      ...(timedOut ? timeoutNotice(step, timeoutMs, output) : []),
+      ...(step.hint ? [step.hint] : []),
+    ];
+
     const stepResult: GateStepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
+      command: [...step.command],
+      ...(timedOut ? { timedOut } : {}),
       ...(logError === undefined ? { log: logFile, logLines: countLines(output) } : { logError }),
-      // A hinted detail keeps one tail line for the hint, so gate_run's 20-line
-      // view never cuts the hint off (#163).
-      ...(ok
-        ? {}
-        : { detail: step.hint ? `${step.hint}\n${tail(output, TAIL_LINES - 1)}` : tail(output) }),
+      ...(ok ? {} : { detail: [...head, tail(output, TAIL_LINES - head.length)].join('\n') }),
     };
     results.push(stepResult);
 
@@ -765,6 +920,13 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
   }
 
   const failed = results.some((step) => !step.ok);
+  const stoppedAt = results.find((step) => !step.ok)?.name;
+  const notRun = [
+    ...(options.notRun ?? []),
+    ...(options.testsSkipped !== undefined ? [`no tests: ${options.testsSkipped}`] : []),
+    ...steps.slice(results.length).map((step) => `${step.name}: not reached after ${stoppedAt}`),
+  ];
+  const uncovered = notRun.length > 0 ? { notRun } : {};
   const overall: 'green' | 'red' | 'incomplete' = failed
     ? 'red'
     : options.testsSkipped !== undefined
@@ -781,6 +943,7 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
     gatedAt: (options.now ?? (() => new Date()))().toISOString(),
     overall: overall === 'green' ? 'green' : 'red',
     steps: results.map(stampStep),
+    ...uncovered,
   };
 
   const testsSkipped =
@@ -795,9 +958,17 @@ export async function runGate(steps: GateStep[], options: GateRunOptions): Promi
       stamp: null,
       stampPath: null,
       ...testsSkipped,
+      ...uncovered,
       error: `Could not write stamp: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 
-  return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
+  return {
+    overall,
+    steps: results,
+    stamp,
+    stampPath: stampPath(gitDir),
+    ...testsSkipped,
+    ...uncovered,
+  };
 }

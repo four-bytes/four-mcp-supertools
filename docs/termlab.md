@@ -359,5 +359,5 @@ tmux is absent). This replay is known to match tmux exactly.
 
 ## Follow-up (outside this repo)
 
-- Allow the tools in `~/.personal-config/opencode/agents/*.md` and mention them
-  in `ai-shared-rules` developer-rules.
+- Allow the tools in your own opencode configuration (agent files) and mention
+  them in your developer rules.

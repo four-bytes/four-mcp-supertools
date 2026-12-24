@@ -9,6 +9,7 @@
 - Typecheck: `bun run typecheck` (`tsc --noEmit`, checks `src/` **and** `tests/`)
 - Lint: `bun run lint` (`eslint src/ tests/`)
 - Test: `bun test`
+- Audit: `bun run audit:gate` (last gate step; fails on critical/high advisories; without a registry report it fails with `audit SKIPPED`, never passes)
 
 ## Tool Stack (39 tools, grouped into modules)
 Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `gate_run`, `gate_verify`, `lint_file`, `run_tests`), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core); `doctrine` is reserved for a later issue. `gate` is separate from `core`; auto mode includes both, and opencode's tool set is unchanged. See `src/lib/modules/` and `src/modules/`.
