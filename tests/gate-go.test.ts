@@ -8,7 +8,14 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { detectGate, findGitDir, readStamp, runGate, verifyStamp } from '../src/lib/gate';
+import {
+  computeTreeFingerprint,
+  detectGate,
+  findGitDir,
+  readStamp,
+  runGate,
+  verifyStamp,
+} from '../src/lib/gate';
 import type { GateRunner, GateStep } from '../src/lib/gate';
 import { gateRunTool } from '../src/tools/gate-run';
 import { formatGateVerifyResult } from '../src/tools/gate-verify';
@@ -129,6 +136,29 @@ describe('checks auto-detection leaves out', () => {
     expect(found).toContain('no TypeScript/package.json typecheck or tests:');
   });
 
+  it('names the bun test default of a package project without scripts', async () => {
+    const found = await gaps({ 'go.mod': GO_MOD, 'package.json': '{}' });
+    expect(found).toContain('no TypeScript/package.json tests:');
+  });
+
+  it('names the typecheck a tsconfig above the directory would have got', async () => {
+    const root = project({ 'tsconfig.json': '{}', 'sub/go.mod': GO_MOD });
+    const detection = await detectGate(join(root, 'sub'), undefined, { probe: probe(0) });
+    expect(detection.notRun?.join('\n')).toContain('no TypeScript/package.json typecheck:');
+  });
+
+  it('takes scripts that are not strings as absent', async () => {
+    const scripts = { typecheck: true, test: 1 };
+    const found = await gaps({ 'go.mod': GO_MOD, 'package.json': JSON.stringify({ scripts }) });
+    expect(found).toContain('no TypeScript/package.json tests:');
+  });
+
+  it('names the Deno checks that PHP pushes out', async () => {
+    expect(await gaps({ 'composer.json': '{}', 'deno.json': '{}' })).toContain(
+      'no Deno typecheck or tests:'
+    );
+  });
+
   it('names the Rust checks that go.mod pushes out', async () => {
     expect(await gaps({ 'go.mod': GO_MOD, 'Cargo.toml': '' })).toContain('no Rust checks:');
   });
@@ -190,13 +220,11 @@ describe('what the stamp names', () => {
 });
 
 describe('gate_verify first line', () => {
-  async function verified(notRun: string[], older = false): Promise<string[]> {
+  async function verified(notRun: string[]): Promise<string[]> {
     const dir = project({});
     const runner: GateRunner = async () => ({ exitCode: 0, output: '' });
     await runGate([{ name: 'tests', command: ['t'] }], { cwd: dir, runner, notRun });
     const { state, stamp } = await verifyStamp(dir);
-    // Versions before this one wrote no command and no notRun.
-    if (older) delete stamp!.steps[0]!.command;
     return formatGateVerifyResult(state, stamp).split('\n');
   }
 
@@ -208,8 +236,39 @@ describe('gate_verify first line', () => {
     expect((await verified(['a', 'b']))[0]).toEndWith(' (2 checks not run)');
   });
 
+  /** Writes a stamp for the current tree by hand, as it would lie on disk. */
+  async function stored(fields: Record<string, unknown>): Promise<string[]> {
+    const dir = project({});
+    const gitDir = (await findGitDir(dir)) as string;
+    const stamp = {
+      version: 1,
+      tool: 'gate_run',
+      toolVersion: '0.22.3',
+      fingerprint: await computeTreeFingerprint(dir),
+      head: null,
+      gatedAt: '2026-01-01T00:00:00.000Z',
+      overall: 'green',
+      steps: [{ name: 'tests', ok: true, durationMs: 1, exitCode: 0 }],
+      ...fields,
+    };
+    writeFileSync(join(gitDir, 'four-gate.json'), JSON.stringify(stamp), 'utf8');
+    const verdict = await verifyStamp(dir);
+    return formatGateVerifyResult(verdict.state, verdict.stamp).split('\n');
+  }
+
+  it('reads a damaged stamp as missing', async () => {
+    const step = { name: 'tests', ok: true, durationMs: 1, exitCode: 0 };
+    const damaged = [
+      { steps: [null] },
+      { steps: [{ ...step, command: 'go test' }] },
+      { notRun: 'no race run' },
+      { notRun: [1] },
+    ];
+    for (const fields of damaged) expect((await stored(fields))[0]).toStartWith('missing — ');
+  });
+
   it('does not read a stamp of an older gate_run as complete', async () => {
-    const lines = await verified([], true);
+    const lines = await stored({});
     expect(lines[0]).toStartWith('fresh-green — ');
     expect(lines[0]).toEndWith(' (coverage unknown)');
     expect(lines).toContain('  not run: unknown, stamp written by an older gate_run');

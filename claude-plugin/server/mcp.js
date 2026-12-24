@@ -15481,11 +15481,20 @@ async function readHead(cwd) {
 function stampPath(gitDir) {
   return join9(gitDir, GATE_STAMP_FILE);
 }
+function isStringList(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+function isStampStep(value) {
+  if (typeof value !== "object" || value === null)
+    return false;
+  const { command } = value;
+  return command === undefined || isStringList(command);
+}
 function isStamp(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const stamp = value;
-  return stamp.version === 1 && typeof stamp.tool === "string" && typeof stamp.toolVersion === "string" && typeof stamp.fingerprint === "string" && (stamp.head === null || typeof stamp.head === "string") && typeof stamp.gatedAt === "string" && (stamp.overall === "green" || stamp.overall === "red") && Array.isArray(stamp.steps);
+  return stamp.version === 1 && typeof stamp.tool === "string" && typeof stamp.toolVersion === "string" && typeof stamp.fingerprint === "string" && (stamp.head === null || typeof stamp.head === "string") && typeof stamp.gatedAt === "string" && (stamp.overall === "green" || stamp.overall === "red") && Array.isArray(stamp.steps) && stamp.steps.every(isStampStep) && (stamp.notRun === undefined || isStringList(stamp.notRun));
 }
 function readStamp(gitDir) {
   let raw;
@@ -15685,10 +15694,14 @@ async function detectGate(cwd, configSteps, options = {}) {
       notRun.push(`no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only \u2014 list the ${language} commands in .supertools.json gate.steps`);
     }
   }
+  if (isDeno && winner !== "Deno") {
+    notRun.push(`no Deno typecheck or tests: deno.json is present, but auto-detection runs the ${winner} checks instead \u2014 list the Deno commands in .supertools.json gate.steps`);
+  }
   if (winner !== null) {
+    const hasTypecheckScript = typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0;
     const dropped = [
-      ...scripts.typecheck?.trim() || isFile(join9(dir, "tsconfig.json")) ? ["typecheck"] : [],
-      ...scripts.test?.trim() ? ["tests"] : []
+      ...hasTypecheckScript || findTsconfigRoot(dir) !== null ? ["typecheck"] : [],
+      ...hasBunProjectMarker(dir) ? ["tests"] : []
     ];
     if (dropped.length > 0) {
       notRun.push(`no TypeScript/package.json ${dropped.join(" or ")}: auto-detection runs the ${winner} checks instead \u2014 list the commands in .supertools.json gate.steps`);
@@ -16203,7 +16216,7 @@ var init_gate_verify = __esm(() => {
   gateVerifyTool = tool({
     description: `Verify a gate_run stamp without running the gate.
 
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", N counting the "not run:" lines, or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to verify (defaults to the tool context directory). Use to verify a foreign repo.")
     },

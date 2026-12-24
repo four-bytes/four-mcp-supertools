@@ -57,7 +57,7 @@ export function formatGateVerifyResult(state: GateVerifyState, stamp: GateStamp 
 export const gateVerifyTool = tool({
   description: `Verify a gate_run stamp without running the gate.
 
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", N counting the "not run:" lines, or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
 
   args: {
     directory: tool.schema

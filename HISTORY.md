@@ -5,7 +5,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
-- `gate_run` tests Go projects with `go test -race ./...` and runs `go vet ./...` as its own step (#177). Where the race detector does not work, it runs plain `go test` and says `no race run`.
+- Where auto-detection runs the Go checks, `gate_run` tests with `go test -race ./...` and runs `go vet ./...` as its own step (#177). It falls back to plain `go test`, and says `no race run`, only when the race probe fails while the same probe without `-race` passes. In a PHP or Deno project the Go checks stay left out and are named as not run.
 - The stamp records each step's command and, in `notRun`, what was not checked; `gate_verify` lists both and marks its first line when something was not run or an older `gate_run` wrote the stamp.
 - A step stopped at its time limit is reported as `timeout` and names `timeoutMs`, not as a failed test.
 

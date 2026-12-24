@@ -172,6 +172,17 @@ export function stampPath(gitDir: string): string {
   return join(gitDir, GATE_STAMP_FILE);
 }
 
+function isStringList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/** The parts gate_verify walks over; a wrong shape there would throw. */
+function isStampStep(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const { command } = value as Record<string, unknown>;
+  return command === undefined || isStringList(command);
+}
+
 function isStamp(value: unknown): value is GateStamp {
   if (typeof value !== 'object' || value === null) return false;
   const stamp = value as Record<string, unknown>;
@@ -183,7 +194,9 @@ function isStamp(value: unknown): value is GateStamp {
     (stamp.head === null || typeof stamp.head === 'string') &&
     typeof stamp.gatedAt === 'string' &&
     (stamp.overall === 'green' || stamp.overall === 'red') &&
-    Array.isArray(stamp.steps)
+    Array.isArray(stamp.steps) &&
+    stamp.steps.every(isStampStep) &&
+    (stamp.notRun === undefined || isStringList(stamp.notRun))
   );
 }
 
@@ -460,10 +473,19 @@ export async function detectGate(
       );
     }
   }
+  // Deno lint can still run under PHP, so only the other two checks are named.
+  if (isDeno && winner !== 'Deno') {
+    notRun.push(
+      `no Deno typecheck or tests: deno.json is present, but auto-detection runs the ${winner} checks instead — list the Deno commands in .supertools.json gate.steps`
+    );
+  }
   if (winner !== null) {
+    // What a package project would have got: its typecheck, and at least bun test.
+    const hasTypecheckScript =
+      typeof scripts.typecheck === 'string' && scripts.typecheck.trim().length > 0;
     const dropped = [
-      ...(scripts.typecheck?.trim() || isFile(join(dir, 'tsconfig.json')) ? ['typecheck'] : []),
-      ...(scripts.test?.trim() ? ['tests'] : []),
+      ...(hasTypecheckScript || findTsconfigRoot(dir) !== null ? ['typecheck'] : []),
+      ...(hasBunProjectMarker(dir) ? ['tests'] : []),
     ];
     if (dropped.length > 0) {
       notRun.push(

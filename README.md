@@ -276,9 +276,10 @@ PHP steps run with `XDEBUG_MODE=off`.
   "gatedAt": "2026-12-09T12:00:00.000Z",
   "overall": "green",
   "steps": [
-    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "command": ["bun", "run", "lint"], "log": "/path/to/repo/.git/four-gate/lint.log" }
+    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "command": ["php", "vendor/bin/pint", "--test"], "log": "/path/to/repo/.git/four-gate/lint.log" },
+    { "name": "tests", "ok": true, "durationMs": 4120, "exitCode": 0, "command": ["php", "vendor/bin/phpunit", "--no-coverage"], "log": "/path/to/repo/.git/four-gate/tests.log" }
   ],
-  "notRun": ["tests: not reached after lint"]
+  "notRun": ["no static analysis: vendor/bin/phpstan not found"]
 }
 ```
 
@@ -302,7 +303,7 @@ The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untra
 
 ### `gate_verify`
 
-Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token; a fresh result ends its first line in `(N checks not run)` when there are gaps, or `(coverage unknown)` for a stamp written by an older `gate_run`, and then lists one `ran:` line per step (with its command) and one `not run:` line per gap:
+Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token; a fresh result ends its first line in `(N checks not run)` when there are gaps (N counts the `not run:` lines; one line can cover several checks), or `(coverage unknown)` for a stamp written by an older `gate_run`, and then lists one `ran:` line per step (with its command) and one `not run:` line per gap:
 
 - `fresh-green` — stamp matches and the gated tree is green
 - `fresh-red` — stamp matches but the gate was red
