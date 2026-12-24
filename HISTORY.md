@@ -2,6 +2,14 @@
 
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `collectDiagnostics` (`src/lib/lsp-collect.ts`): hands every changed file to its server before reading any answer and reports each as `checked`, `indexing`, `timeout` or `unavailable`; the cap of five applies to unchanged files only and names how many were left out (#142). Not used by the writing tools yet.
+
+### Fixed
+- A document that changed on disk is sent again (`didChange`), so diagnostics no longer describe the text as first opened; an answer for an older version is ignored (#142).
+
 ## [0.22.3] - 2026-12-21
 
 ### Changed

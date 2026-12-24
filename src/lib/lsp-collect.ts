@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+/**
+ * Diagnostics for the files one write changed. All of them are handed to their
+ * servers before any answer is read: a rename in one file and its caller in the
+ * next are only right together.
+ */
+
+import type { Diagnostic, LspClient } from './lsp-client';
+
+/**
+ * `checked` is the only state that may be read as "these are all the problems".
+ * `indexing` and `timeout` carry what arrived so far, which may be nothing.
+ */
+export type CheckState = 'checked' | 'indexing' | 'timeout' | 'unavailable';
+
+export interface ChangedDocument {
+  uri: string;
+  text: string;
+  languageId: string;
+  /** null when no server is configured or installed for the file. */
+  client: LspClient | null;
+}
+
+export interface DocumentCheck {
+  uri: string;
+  state: CheckState;
+  diagnostics: Diagnostic[];
+}
+
+export interface Collected {
+  files: DocumentCheck[];
+  /** Unchanged files with errors, at most `maxOthers`. */
+  others: Array<{ uri: string; diagnostics: Diagnostic[] }>;
+  othersOmitted: number;
+}
+
+export interface CollectOptions {
+  /** Upper bound for the whole collection. */
+  timeoutMs?: number;
+  /** How long an answer has to stand unchanged, for servers that report in passes. */
+  settleMs?: number;
+  maxOthers?: number;
+}
+
+const DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
+const POLL_MS = 25;
+const PULL_EVERY_MS = 250;
+
+const hasPull = (client: LspClient): boolean => Boolean(client.capabilities?.diagnosticProvider);
+
+function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+/** Waits for the answer about the version that was sent. */
+async function answer(
+  client: LspClient,
+  uri: string,
+  version: number,
+  deadline: number,
+  settleMs: number
+): Promise<DocumentCheck> {
+  let pulled: Diagnostic[] | null = null;
+  let nextPull = 0;
+  let seen = '';
+  let since = 0;
+  let latest: Diagnostic[] = [];
+
+  while (Date.now() < deadline) {
+    if (!client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
+    if (hasPull(client) && Date.now() >= nextPull) {
+      nextPull = Date.now() + PULL_EVERY_MS;
+      // A request sent after the change is answered about the change.
+      pulled = (await client.documentDiagnostic(uri, deadline - Date.now())) ?? pulled;
+    }
+    // A newer write took the document over: this one can no longer be answered.
+    if (client.documentVersion(uri) !== version) break;
+
+    const pushed = client.currentDiagnostics(uri);
+    const current = pushed?.length ? pushed : (pulled ?? pushed);
+    if (current) {
+      latest = current;
+      const shape = JSON.stringify(current);
+      if (shape !== seen || client.busy) {
+        seen = shape;
+        since = Date.now();
+      } else if (Date.now() - since >= settleMs) {
+        return { uri, state: 'checked', diagnostics: current };
+      }
+    }
+    await Bun.sleep(POLL_MS);
+  }
+  return { uri, state: client.busy ? 'indexing' : 'timeout', diagnostics: latest };
+}
+
+export async function collectDiagnostics(
+  changed: ChangedDocument[],
+  options: CollectOptions = {}
+): Promise<Collected> {
+  const { timeoutMs, settleMs, maxOthers } = { ...DEFAULTS, ...options };
+  const deadline = Date.now() + timeoutMs;
+
+  // Every file first. A server still starting must not hold back the others.
+  const sent = changed.map(({ uri, text, languageId, client }) => ({
+    uri,
+    client,
+    version: client
+      ? within(client.openDocument(uri, text, languageId), deadline - Date.now())
+      : Promise.resolve(undefined),
+  }));
+  const versions = await Promise.all(sent.map((one) => one.version));
+
+  const files = await Promise.all(
+    sent.map(async ({ uri, client }, i): Promise<DocumentCheck> => {
+      if (!client || !client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
+      const version = versions[i];
+      // Still in its handshake when the time was up.
+      if (version === undefined) return { uri, state: 'indexing', diagnostics: [] };
+      return answer(client, uri, version, deadline, settleMs);
+    })
+  );
+
+  const mine = new Set(changed.map((one) => one.uri));
+  const others: Collected['others'] = [];
+  for (const client of new Set(changed.map((one) => one.client))) {
+    for (const uri of client?.diagnosedUris() ?? []) {
+      if (mine.has(uri) || others.some((o) => o.uri === uri)) continue;
+      const errors = client!.getDiagnostics(uri).filter((d) => d.severity === 1);
+      if (errors.length) others.push({ uri, diagnostics: errors });
+    }
+  }
+  others.sort((a, b) => a.uri.localeCompare(b.uri));
+
+  return {
+    files,
+    others: others.slice(0, maxOthers),
+    othersOmitted: Math.max(0, others.length - maxOthers),
+  };
+}

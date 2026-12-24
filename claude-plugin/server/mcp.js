@@ -16266,6 +16266,9 @@ class LspClient {
   shutdownRequested = false;
   _initPromise = null;
   openDocuments = new Set;
+  documents = new Map;
+  diagnosticsVersion = new Map;
+  progress = new Set;
   spawn(serverCommand, opts) {
     if (this.proc) {
       logDebugEvent("lsp.spawn.skip", { reason: "already-spawned" });
@@ -16316,6 +16319,7 @@ class LspClient {
       processId: process.pid,
       rootUri,
       capabilities: {
+        window: { workDoneProgress: true },
         workspace: {
           applyEdit: true,
           workspaceEdit: { documentChanges: true }
@@ -16370,19 +16374,49 @@ class LspClient {
     logDebugEvent("lsp.initialized", {});
   }
   async openDocument(uri, text, languageId) {
-    if (this.openDocuments.has(uri))
-      return;
     await this._ensureInitialized();
-    this.openDocuments.add(uri);
-    this.notify("textDocument/didOpen", {
-      textDocument: {
-        uri,
-        languageId,
-        version: 1,
-        text
-      }
-    });
-    logDebugEvent("lsp.didOpen", { uri, languageId });
+    const known = this.documents.get(uri);
+    if (known?.text === text)
+      return known.version;
+    const version2 = (known?.version ?? 0) + 1;
+    this.documents.set(uri, { version: version2, text });
+    this.diagnosticsCache.delete(uri);
+    this.diagnosticsVersion.delete(uri);
+    if (known) {
+      this.notify("textDocument/didChange", {
+        textDocument: { uri, version: version2 },
+        contentChanges: [{ text }]
+      });
+    } else {
+      this.openDocuments.add(uri);
+      this.notify("textDocument/didOpen", {
+        textDocument: { uri, languageId, version: version2, text }
+      });
+    }
+    logDebugEvent(known ? "lsp.didChange" : "lsp.didOpen", { uri, languageId, version: version2 });
+    return version2;
+  }
+  closeDocument(uri) {
+    if (!this.documents.delete(uri))
+      return;
+    this.openDocuments.delete(uri);
+    this.diagnosticsCache.delete(uri);
+    this.diagnosticsVersion.delete(uri);
+    this.notify("textDocument/didClose", { textDocument: { uri } });
+  }
+  documentVersion(uri) {
+    return this.documents.get(uri)?.version ?? 0;
+  }
+  currentDiagnostics(uri) {
+    if (this.diagnosticsVersion.get(uri) !== this.documentVersion(uri))
+      return null;
+    return this.getDiagnostics(uri);
+  }
+  diagnosedUris() {
+    return [...this.diagnosticsCache.keys()];
+  }
+  get busy() {
+    return this.progress.size > 0;
   }
   async hover(uri, line, character, timeout = 1e4) {
     if (!this.proc)
@@ -16769,6 +16803,10 @@ ${json2}`;
         } catch {}
         return;
       }
+      if (message.method === "window/workDoneProgress/create") {
+        this.sendMessage({ jsonrpc: "2.0", id: message.id, result: null });
+        return;
+      }
       if (this.proc) {
         const errorResponse = {
           jsonrpc: "2.0",
@@ -16787,9 +16825,23 @@ ${json2}`;
   }
   handleNotification(method, params) {
     switch (method) {
+      case "$/progress": {
+        const p = params;
+        if (p?.token === undefined)
+          break;
+        if (p.value?.kind === "begin")
+          this.progress.add(p.token);
+        if (p.value?.kind === "end")
+          this.progress.delete(p.token);
+        break;
+      }
       case "textDocument/publishDiagnostics": {
         const p = params;
         if (p?.uri) {
+          const current = this.documentVersion(p.uri);
+          if (typeof p.version === "number" && p.version < current)
+            break;
+          this.diagnosticsVersion.set(p.uri, current);
           this.diagnosticsCache.set(p.uri, normalizeDiagnostics(p.diagnostics));
           this.diagnosticsRevision.set(p.uri, this.getDiagnosticsRevision(p.uri) + 1);
           const waiters = this.diagnosticsWaiters.get(p.uri);
