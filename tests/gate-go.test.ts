@@ -260,6 +260,8 @@ describe('gate_verify first line', () => {
     const step = { name: 'tests', ok: true, durationMs: 1, exitCode: 0 };
     const damaged = [
       { steps: [null] },
+      { steps: [{}] },
+      { steps: [[]] },
       { steps: [{ ...step, command: 'go test' }] },
       { notRun: 'no race run' },
       { notRun: [1] },

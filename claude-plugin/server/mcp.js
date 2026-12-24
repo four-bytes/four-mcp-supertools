@@ -15487,8 +15487,8 @@ function isStringList(value) {
 function isStampStep(value) {
   if (typeof value !== "object" || value === null)
     return false;
-  const { command } = value;
-  return command === undefined || isStringList(command);
+  const { name: name2, ok, command } = value;
+  return typeof name2 === "string" && typeof ok === "boolean" && (command === undefined || isStringList(command));
 }
 function isStamp(value) {
   if (typeof value !== "object" || value === null)
@@ -15695,7 +15695,7 @@ async function detectGate(cwd, configSteps, options = {}) {
     }
   }
   if (isDeno && winner !== "Deno") {
-    notRun.push(`no Deno typecheck or tests: deno.json is present, but auto-detection runs the ${winner} checks instead \u2014 list the Deno commands in .supertools.json gate.steps`);
+    notRun.push(`no Deno typecheck or tests: a Deno config is present, but auto-detection runs the ${winner} checks instead \u2014 list the Deno commands in .supertools.json gate.steps`);
   }
   if (winner !== null) {
     const hasTypecheckScript = typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0;

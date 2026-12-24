@@ -179,8 +179,13 @@ function isStringList(value: unknown): boolean {
 /** The parts gate_verify walks over; a wrong shape there would throw. */
 function isStampStep(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false;
-  const { command } = value as Record<string, unknown>;
-  return command === undefined || isStringList(command);
+  const { name, ok, command } = value as Record<string, unknown>;
+  // command came later than the other fields; an older stamp has none.
+  return (
+    typeof name === 'string' &&
+    typeof ok === 'boolean' &&
+    (command === undefined || isStringList(command))
+  );
 }
 
 function isStamp(value: unknown): value is GateStamp {
@@ -476,7 +481,7 @@ export async function detectGate(
   // Deno lint can still run under PHP, so only the other two checks are named.
   if (isDeno && winner !== 'Deno') {
     notRun.push(
-      `no Deno typecheck or tests: deno.json is present, but auto-detection runs the ${winner} checks instead — list the Deno commands in .supertools.json gate.steps`
+      `no Deno typecheck or tests: a Deno config is present, but auto-detection runs the ${winner} checks instead — list the Deno commands in .supertools.json gate.steps`
     );
   }
   if (winner !== null) {
