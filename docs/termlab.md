@@ -113,7 +113,7 @@ error: "timeout"` with the steps captured so far.
 ```jsonc
 {
   "command": "cargo run --example demo",
-  "cwd": "/home/robby/four-turbo-tui",
+  "cwd": "/home/dev/four-turbo-tui",
   "width": 120,
   "height": 40,
   "steps": [

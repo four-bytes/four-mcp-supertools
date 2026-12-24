@@ -4,9 +4,11 @@ This project uses [release-please](https://github.com/googleapis/release-please)
 
 ## How it works
 
-1. Commits to `main` are analyzed by release-please
-2. A release PR is automatically created/updated with version bumps and changelog updates
-3. When the release PR is merged, a GitHub release is created and the package is published to npm
+The Release workflow is started by hand (Actions tab, "Run workflow"); a push to `main` starts nothing.
+
+1. A run analyzes the commits on `main` with release-please
+2. It creates or updates a release PR with version bumps and changelog updates
+3. A run after the release PR is merged creates the GitHub release and publishes the package to npm
 
 ## Manual release
 
