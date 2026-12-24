@@ -897,14 +897,14 @@ Verified read-only against two real consumers:
 
 ```jsonc
 // ~/four-turbo-tui — every set_style call site
-{ "mode": "search", "pattern": "$a.set_style($b, $c)", "directory": "/home/robby/four-turbo-tui" }
+{ "mode": "search", "pattern": "$a.set_style($b, $c)", "directory": "/home/dev/four-turbo-tui" }
 // → 35 matches, 0 unlocated, e.g.
 //   src/core/buffer.rs:459  buf.set_style(
 //   src/core/buffer.rs:503  buf.set_style(Rect::new(1, 1, 10, 10), Style::default().bg(Color::Blue))
 //   src/canvas.rs:338       self.buffer.set_style(rect, style)
 
 // ~/four-sixel-lab — every update call site
-{ "mode": "search", "pattern": "$a.update($b)", "directory": "/home/robby/four-sixel-lab" }
+{ "mode": "search", "pattern": "$a.update($b)", "directory": "/home/dev/four-sixel-lab" }
 // → 37 matches, 0 unlocated, e.g.
 //   crates/foursix-vga/src/test_pattern.rs:388  test.update(Duration::from_millis(500))
 //   apps/sixel-lab/src/vga_bench.rs:92          test.update(Duration::from_millis(16))
@@ -1047,7 +1047,7 @@ Add to your `opencode.json`:
 
 ```json
 {
-  "plugin": ["file:///home/robby/four-mcp-supertools"]
+  "plugin": ["file:///home/dev/four-mcp-supertools"]
 }
 ```
 
