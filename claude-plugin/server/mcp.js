@@ -15676,8 +15676,23 @@ async function detectGate(cwd, configSteps, options = {}) {
   const pkg = readPackage(dir);
   const scripts = pkg?.scripts ?? {};
   const hasLintScript = typeof scripts.lint === "string" && scripts.lint.trim().length > 0;
-  if (isGo && (isPhp || isDeno)) {
-    notRun.push(`no Go checks: go.mod is present, but auto-detection runs the ${isPhp ? "PHP" : "Deno"} checks only \u2014 list the Go commands in .supertools.json gate.steps`);
+  const winner = isPhp ? "PHP" : isDeno ? "Deno" : isGo ? "Go" : isRust ? "Rust" : null;
+  for (const [language, marker, present] of [
+    ["Go", "go.mod", isGo],
+    ["Rust", "Cargo.toml", isRust]
+  ]) {
+    if (present && winner !== language) {
+      notRun.push(`no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only \u2014 list the ${language} commands in .supertools.json gate.steps`);
+    }
+  }
+  if (winner !== null) {
+    const dropped = [
+      ...scripts.typecheck?.trim() || isFile(join9(dir, "tsconfig.json")) ? ["typecheck"] : [],
+      ...scripts.test?.trim() ? ["tests"] : []
+    ];
+    if (dropped.length > 0) {
+      notRun.push(`no TypeScript/package.json ${dropped.join(" or ")}: auto-detection runs the ${winner} checks instead \u2014 list the commands in .supertools.json gate.steps`);
+    }
   }
   const vendorPint = isPhp ? findVendorBinary("pint", dir) : null;
   const vendorPhpstan = isPhp ? findVendorBinary("phpstan", dir) : null;
@@ -15710,11 +15725,15 @@ async function detectGate(cwd, configSteps, options = {}) {
         cwd: dir,
         env: { XDEBUG_MODE: "off" }
       });
+    } else {
+      notRun.push("no static analysis: vendor/bin/phpstan not found");
     }
   } else if (isDeno && denoRoot) {
     const entry = denoEntry(denoRoot);
     if (entry) {
       steps.push({ name: "typecheck", command: ["deno", "check", entry], cwd: denoRoot });
+    } else {
+      notRun.push("no typecheck: no entry file for deno check (deno.json exports, mod.ts, main.ts, src/main.ts)");
     }
   } else if (isGo) {
     steps.push({ name: "go-build", command: ["go", "build", "./..."], cwd: dir });
@@ -16063,7 +16082,7 @@ Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2
 
 Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test -race (plain go test where the race detector does not work, reported as "no race run") / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. A step stopped at its time limit (timeoutMs, default 600000) is marked "timeout", not "fail". Lines starting "not run:" name what the run does not cover. The stamp records the working-tree fingerprint, per-step commands and results, what was not run and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. A step stopped at its time limit (timeoutMs, default 600000) is marked "timeout", not "fail". "not run" names: no race run, no golangci-lint run, no static analysis (PHP without phpstan), no typecheck (Deno without an entry file), no Go checks, no Rust checks or no package.json typecheck or tests where another language takes precedence, no tests (no test runner detected), and steps not reached after a failure; with configured gate.steps only the last applies. The stamp records the working-tree fingerprint, per-step commands and results, what was not run and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
     },
@@ -16136,6 +16155,19 @@ __export(exports_gate_verify, {
   gateVerifyTool: () => gateVerifyTool,
   formatGateVerifyResult: () => formatGateVerifyResult
 });
+function fromOlderGateRun(stamp) {
+  if (stamp.steps.length === 0)
+    return stamp.notRun === undefined;
+  return stamp.steps.some((step) => step.command === undefined);
+}
+function gapMark(stamp) {
+  if (fromOlderGateRun(stamp))
+    return " (coverage unknown)";
+  const count = stamp.notRun?.length ?? 0;
+  if (count === 0)
+    return "";
+  return ` (${count} ${count === 1 ? "check" : "checks"} not run)`;
+}
 function coverage(stamp) {
   return [
     ...stamp.steps.map((step) => {
@@ -16143,7 +16175,8 @@ function coverage(stamp) {
       const command = step.command ? ` (${step.command.join(" ")})` : "";
       return `  ran: ${step.name} ${status}${command}`;
     }),
-    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`)
+    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`),
+    ...fromOlderGateRun(stamp) ? ["  not run: unknown, stamp written by an older gate_run"] : []
   ];
 }
 function formatGateVerifyResult(state, stamp) {
@@ -16152,7 +16185,7 @@ function formatGateVerifyResult(state, stamp) {
     case "fresh-green":
     case "fresh-red":
       return [
-        `${state} \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}`,
+        `${state} \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}${stamp ? gapMark(stamp) : ""}`,
         ...stamp ? coverage(stamp) : []
       ].join(`
 `);
@@ -16170,7 +16203,7 @@ var init_gate_verify = __esm(() => {
   gateVerifyTool = tool({
     description: `Verify a gate_run stamp without running the gate.
 
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"). Corrupt or absent stamps report missing.`,
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to verify (defaults to the tool context directory). Use to verify a foreign repo.")
     },

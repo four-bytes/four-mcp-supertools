@@ -248,7 +248,7 @@ Run the project's full local quality gate once and write the result to `.git/fou
 3. **framework gate** — only when `bin/console` exists: `cache:clear`, `lint:container`, `lint:yaml`, `lint:twig`, `lint:xliff`, skipping commands the console does not list.
 4. **tests** — PHPUnit / `deno test` / `go test -race ./...` / `cargo test` / Vitest / Jest / `bun test`.
    - **Go race detector:** `-race` needs cgo, a C compiler and a supported platform, so it is probed by running `go test -race` on a small standard package. Only when that fails while the same run without `-race` passes does the step become `go test ./...`, and the output and stamp say `no race run`. There is no `-count=1`: unchanged packages may come from the test cache.
-   - A PHP or Deno project that also has a `go.mod` gets no Go steps; this is reported under "not run".
+   - One language gets the static analysis and tests (PHP, then Deno, Go, Rust, package.json). The checks of the others that are left out are reported under "not run".
    - `deno test` is chosen when `deno.json`/`deno.jsonc` exists. For a project without one, the Deno test-file heuristic applies only when no Bun/Node project marker exists: a recursive scan (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`, `.next`, `coverage`, `build`, `.worktrees`; at most 200 `_test.ts`/`.test.ts` files and 500 visited directories) matches a line starting with optional whitespace then `Deno.test(` (`^\s*Deno\.test\(`; inline strings and comments do not match) and picks `deno test`. A Bun/Node marker is checked first and wins over the heuristic.
    - With a Bun/Node marker, test-runner precedence is: Vitest/Jest from `package.json` (`bun x vitest run` / `bun x jest`) wins first, then `bun test`. `bun test` is the fallback only when a Bun/Node marker exists in the project root: `package.json`, `bun.lock`, `bun.lockb` or `bunfig.toml`. A TS project with `tsconfig.json` but no Bun/Node marker gets no `bun test` fallback (no tests step, red/incomplete unless tests are configured).
    - **No test runner detected:** no tests step runs. `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp, so `gate_verify` reports `fresh-red` until tests are configured. The CLI exits 1.
@@ -282,7 +282,7 @@ PHP steps run with `XDEBUG_MODE=off`.
 }
 ```
 
-Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. Each step also records its `command`, and `timedOut: true` when it was stopped at its time limit. The optional `notRun` list names what the run does not cover (no race run, golangci-lint missing, no test runner, steps not reached after a failure). For configured `gate.steps` only the last of these applies. The stamp version stays 1.
+Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. Each step also records its `command`, and `timedOut: true` when it was stopped at its time limit. The optional `notRun` list holds these entries. "not run" names: no race run, no golangci-lint run, no static analysis (PHP without phpstan), no typecheck (Deno without an entry file), no Go checks, no Rust checks or no package.json typecheck or tests where another language takes precedence, no tests (no test runner detected), and steps not reached after a failure; with configured gate.steps only the last applies. The stamp version stays 1.
 
 The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untracked, non-ignored file (path + bytes), so any edit or new file invalidates it.
 
@@ -302,7 +302,7 @@ The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untra
 
 ### `gate_verify`
 
-Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token; a fresh result then lists one `ran:` line per step (with its command) and one `not run:` line per gap:
+Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token; a fresh result ends its first line in `(N checks not run)` when there are gaps, or `(coverage unknown)` for a stamp written by an older `gate_run`, and then lists one `ran:` line per step (with its command) and one `not run:` line per gap:
 
 - `fresh-green` — stamp matches and the gated tree is green
 - `fresh-red` — stamp matches but the gate was red

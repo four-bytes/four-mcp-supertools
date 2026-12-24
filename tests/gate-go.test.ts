@@ -117,6 +117,33 @@ describe('Go steps', () => {
   });
 });
 
+describe('checks auto-detection leaves out', () => {
+  async function gaps(files: Record<string, string>): Promise<string> {
+    const detection = await detectGate(project(files), undefined, { probe: probe(0) });
+    return detection.notRun?.join('\n') ?? '';
+  }
+
+  it('names the package.json scripts that go.mod pushes out', async () => {
+    const scripts = { typecheck: 'tsc', test: 'x' };
+    const found = await gaps({ 'go.mod': GO_MOD, 'package.json': JSON.stringify({ scripts }) });
+    expect(found).toContain('no TypeScript/package.json typecheck or tests:');
+  });
+
+  it('names the Rust checks that go.mod pushes out', async () => {
+    expect(await gaps({ 'go.mod': GO_MOD, 'Cargo.toml': '' })).toContain('no Rust checks:');
+  });
+
+  it('names the missing phpstan', async () => {
+    expect(await gaps({ 'composer.json': '{}' })).toContain(
+      'no static analysis: vendor/bin/phpstan not found'
+    );
+  });
+
+  it('names the typecheck Deno has no entry file for', async () => {
+    expect(await gaps({ 'deno.json': '{}' })).toContain('no typecheck: no entry file');
+  });
+});
+
 describe('what the stamp names', () => {
   const steps: GateStep[] = [
     { name: 'build', command: ['build', 'all'] },
@@ -153,11 +180,39 @@ describe('what the stamp names', () => {
     const lines = formatGateVerifyResult(state, stamp).split('\n');
 
     expect(lines[0]).toStartWith('fresh-green — ');
+    expect(lines[0]).toEndWith(' (1 check not run)');
     expect(lines.slice(1)).toEqual([
       '  ran: build ok (build all)',
       '  ran: tests ok (test all)',
       '  not run: no race run: example',
     ]);
+  });
+});
+
+describe('gate_verify first line', () => {
+  async function verified(notRun: string[], older = false): Promise<string[]> {
+    const dir = project({});
+    const runner: GateRunner = async () => ({ exitCode: 0, output: '' });
+    await runGate([{ name: 'tests', command: ['t'] }], { cwd: dir, runner, notRun });
+    const { state, stamp } = await verifyStamp(dir);
+    // Versions before this one wrote no command and no notRun.
+    if (older) delete stamp!.steps[0]!.command;
+    return formatGateVerifyResult(state, stamp).split('\n');
+  }
+
+  it('is unmarked when nothing was left out', async () => {
+    expect((await verified([]))[0]).toMatch(/, gated \S+$/);
+  });
+
+  it('counts several gaps', async () => {
+    expect((await verified(['a', 'b']))[0]).toEndWith(' (2 checks not run)');
+  });
+
+  it('does not read a stamp of an older gate_run as complete', async () => {
+    const lines = await verified([], true);
+    expect(lines[0]).toStartWith('fresh-green — ');
+    expect(lines[0]).toEndWith(' (coverage unknown)');
+    expect(lines).toContain('  not run: unknown, stamp written by an older gate_run');
   });
 });
 

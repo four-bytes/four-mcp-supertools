@@ -448,10 +448,28 @@ export async function detectGate(
   const scripts = pkg?.scripts ?? {};
   const hasLintScript = typeof scripts.lint === 'string' && scripts.lint.trim().length > 0;
 
-  if (isGo && (isPhp || isDeno)) {
-    notRun.push(
-      `no Go checks: go.mod is present, but auto-detection runs the ${isPhp ? 'PHP' : 'Deno'} checks only — list the Go commands in .supertools.json gate.steps`
-    );
+  // One language gets the static analysis and tests; name the ones it pushes out.
+  const winner = isPhp ? 'PHP' : isDeno ? 'Deno' : isGo ? 'Go' : isRust ? 'Rust' : null;
+  for (const [language, marker, present] of [
+    ['Go', 'go.mod', isGo],
+    ['Rust', 'Cargo.toml', isRust],
+  ] as const) {
+    if (present && winner !== language) {
+      notRun.push(
+        `no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only — list the ${language} commands in .supertools.json gate.steps`
+      );
+    }
+  }
+  if (winner !== null) {
+    const dropped = [
+      ...(scripts.typecheck?.trim() || isFile(join(dir, 'tsconfig.json')) ? ['typecheck'] : []),
+      ...(scripts.test?.trim() ? ['tests'] : []),
+    ];
+    if (dropped.length > 0) {
+      notRun.push(
+        `no TypeScript/package.json ${dropped.join(' or ')}: auto-detection runs the ${winner} checks instead — list the commands in .supertools.json gate.steps`
+      );
+    }
   }
 
   const vendorPint = isPhp ? findVendorBinary('pint', dir) : null;
@@ -492,11 +510,17 @@ export async function detectGate(
         cwd: dir,
         env: { XDEBUG_MODE: 'off' },
       });
+    } else {
+      notRun.push('no static analysis: vendor/bin/phpstan not found');
     }
   } else if (isDeno && denoRoot) {
     const entry = denoEntry(denoRoot);
     if (entry) {
       steps.push({ name: 'typecheck', command: ['deno', 'check', entry], cwd: denoRoot });
+    } else {
+      notRun.push(
+        'no typecheck: no entry file for deno check (deno.json exports, mod.ts, main.ts, src/main.ts)'
+      );
     }
   } else if (isGo) {
     steps.push({ name: 'go-build', command: ['go', 'build', './...'], cwd: dir });
