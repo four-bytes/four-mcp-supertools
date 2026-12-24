@@ -235,6 +235,26 @@ describe('collectDiagnostics', () => {
     expect([files[0].state, files[0].diagnostics]).toEqual(['timeout', []]);
   });
 
+  it('holds back the late answers of two texts, and still shows one that was held', async () => {
+    const client = server();
+    const uri = 'file:///work/two';
+    await client.openDocument(uri, 'PLAIN AFTER', 'x');
+    await client.openDocument(uri, 'PLAIN SLOW', 'x');
+    const { files } = await collectDiagnostics([doc(client, 'two', 'PLAIN BROKEN AFTER')], {
+      timeoutMs: 700,
+      settleMs: 100,
+    });
+    expect(files[0].state).toBe('timeout');
+
+    const silent = server();
+    await silent.openDocument(uri, 'SILENT', 'x');
+    const only = await collectDiagnostics([doc(silent, 'two', 'PLAIN BROKEN')], {
+      timeoutMs: 500,
+      settleMs: 100,
+    });
+    expect([only.files[0].state, messages(only.files[0])]).toEqual(['timeout', ['broken']]);
+  });
+
   it('waits for an answer to stand, for servers that report in passes', async () => {
     const { files } = await collectDiagnostics([doc(server(), 'v', 'TWOPASS')], {
       timeoutMs: 1500,
@@ -250,6 +270,8 @@ describe('collectDiagnostics', () => {
       { timeoutMs: 700, settleMs: 80 }
     );
     expect(globalThis.performance.now() - started).toBeLessThan(1500);
-    expect(files.map((f) => f.state)).toEqual(['indexing', 'timeout']);
+    // The caller and callee rule holds per server: this one has no "def z".
+    expect(files.map((f) => f.state)).toEqual(['indexing', 'checked']);
+    expect(messages(files[1])).toEqual(['unknown z']);
   });
 });

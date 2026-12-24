@@ -221,7 +221,9 @@ export class LspClient {
   /** Whether anything was published since the text was last sent. */
   private heard = new Set<string>();
   /** Answers without a version that may still belong to an earlier text. */
-  private overdue = new Set<string>();
+  private overdue = new Map<string, number>();
+  /** A publish held back as possibly old: shown when nothing else comes, never as checked. */
+  private held = new Map<string, Diagnostic[]>();
   private progress = new Set<number | string>();
 
   /** Spawn the LSP server process. */
@@ -364,8 +366,10 @@ export class LspClient {
     const version = (this.lastVersion.get(uri) ?? 0) + 1;
     // Nothing heard about the text before: its answer may still be on the way.
     // Nor after a close, which many servers answer with an empty list.
-    if (version > 1 && (this.closed.has(uri) || !this.heard.has(uri))) this.overdue.add(uri);
-    else this.overdue.delete(uri);
+    // Counted: several texts sent in a row may each still be answered.
+    if (version > 1 && (this.closed.has(uri) || !this.heard.has(uri)))
+      this.overdue.set(uri, (this.overdue.get(uri) ?? 0) + 1);
+    this.held.delete(uri);
     this.heard.delete(uri);
     this.closed.delete(uri);
     this.lastVersion.set(uri, version);
@@ -402,6 +406,11 @@ export class LspClient {
   }
 
   /** Pushed diagnostics for the current version, null while there are none. */
+  /** What was held back for the current text: it may be the only answer the server gives. */
+  heldDiagnostics(uri: string): Diagnostic[] {
+    return this.held.get(uri) ?? [];
+  }
+
   currentDiagnostics(uri: string): Diagnostic[] | null {
     if (this.diagnosticsVersion.get(uri) !== this.documentVersion(uri)) return null;
     return this.getDiagnostics(uri);
@@ -659,7 +668,7 @@ export class LspClient {
    */
   waitForDiagnostics(uri: string, timeout = 10000, since = 0): Promise<Diagnostic[]> {
     if (!this.proc || this.getDiagnosticsRevision(uri) > since) {
-      return Promise.resolve(this.currentDiagnostics(uri) ?? []);
+      return Promise.resolve(this.currentDiagnostics(uri) ?? this.heldDiagnostics(uri));
     }
 
     return new Promise<Diagnostic[]>((resolvePromise) => {
@@ -676,7 +685,7 @@ export class LspClient {
           if (waiters.size === 0) this.diagnosticsWaiters.delete(uri);
         }
         // Never what was said about an earlier text.
-        resolvePromise(this.currentDiagnostics(uri) ?? []);
+        resolvePromise(this.currentDiagnostics(uri) ?? this.heldDiagnostics(uri));
       };
 
       timer = setTimeout(finish, timeout);
@@ -1078,10 +1087,16 @@ export class LspClient {
           if (this.closed.has(p.uri)) break;
           if (typeof p.version === 'number') {
             if (current && p.version !== current) break;
-          } else if (this.overdue.delete(p.uri)) {
+          } else if (this.overdue.has(p.uri)) {
+            const left = this.overdue.get(p.uri)! - 1;
+            if (left > 0) this.overdue.set(p.uri, left);
+            else this.overdue.delete(p.uri);
+            this.held.set(p.uri, normalizeDiagnostics(p.diagnostics));
             this.heard.add(p.uri);
             break;
           }
+          if (typeof p.version === 'number') this.overdue.delete(p.uri);
+          this.held.delete(p.uri);
           this.heard.add(p.uri);
           this.diagnosticsVersion.set(p.uri, current);
           this.diagnosticsCache.set(p.uri, normalizeDiagnostics(p.diagnostics));

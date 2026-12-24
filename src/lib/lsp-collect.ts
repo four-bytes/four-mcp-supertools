@@ -12,6 +12,10 @@ import type { Diagnostic, LspClient } from './lsp-client';
 /**
  * `checked` is the only state that may be read as "these are all the problems".
  * `indexing` and `timeout` carry what arrived so far, which may be nothing.
+ *
+ * Limits: a server that publishes without a version and in passes can have a
+ * late pass about the text before taken for the new one. A server that only
+ * answers when asked (pull) never confirms a clean file: it ends as `timeout`.
  */
 export type CheckState = 'checked' | 'indexing' | 'timeout' | 'unavailable';
 
@@ -113,6 +117,8 @@ async function answer(
     }
     await Bun.sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
   }
+  if (!latest.length && client.documentVersion(uri) === version)
+    latest = client.heldDiagnostics(uri);
   return { uri, state: client.busy ? 'indexing' : 'timeout', diagnostics: latest };
 }
 
@@ -123,7 +129,8 @@ export async function collectDiagnostics(
   const { timeoutMs, settleMs, maxOthers } = { ...DEFAULTS, ...options };
   const deadline = now() + timeoutMs;
 
-  // Every file first. A server still starting must not hold back the others.
+  // Every file first, and then each is read as soon as its own server has it:
+  // one that never starts must not use up the time of the others.
   const sent = changed.map(({ uri, text, languageId, client }) => ({
     uri,
     client,
@@ -131,12 +138,11 @@ export async function collectDiagnostics(
       ? within(client.openDocument(uri, text, languageId), deadline - now())
       : Promise.resolve(undefined),
   }));
-  const versions = await Promise.all(sent.map((one) => one.version));
 
   const files = await Promise.all(
-    sent.map(async ({ uri, client }, i): Promise<DocumentCheck> => {
+    sent.map(async ({ uri, client, version: handedOver }): Promise<DocumentCheck> => {
+      const version = await handedOver;
       if (!client || !client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
-      const version = versions[i];
       // Still in its handshake when the time was up.
       if (version === undefined) return { uri, state: 'indexing', diagnostics: [] };
       return answer(client, uri, version, deadline, settleMs);
