@@ -84,7 +84,6 @@ class FakeClient implements CodeActionClientLike {
   contexts: LspCodeActionContext[] = [];
   resolveResult: LspCodeAction | null = null;
   executed: { command: string; args?: unknown[] } | null = null;
-  private drained: LspWorkspaceEdit[] = [];
 
   constructor(
     private actions: LspCodeAction[],
@@ -108,16 +107,9 @@ class FakeClient implements CodeActionClientLike {
     return this.resolveResult;
   }
 
-  async executeCommand(command: string, args?: unknown[]): Promise<unknown> {
+  async executeCommand(command: string, args?: unknown[]): Promise<LspWorkspaceEdit[]> {
     this.executed = { command, ...(args ? { args } : {}) };
-    this.drained = this.commandEdits;
-    return null;
-  }
-
-  drainApplyEdits(): LspWorkspaceEdit[] {
-    const edits = this.drained;
-    this.drained = [];
-    return edits;
+    return this.commandEdits;
   }
 }
 

@@ -5,6 +5,10 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
+- The LSP tools (`lsp_references`, `lsp_hover`, `lsp_diagnostics`, `lsp_code_action`), `file_outline` and `rename_symbol` work only on files inside the project, judged by their real location: the context directory, the git checkout around it, that repository's verified worktrees (none that holds the home directory) and the folders in `lsp.allowedFolders` of the user-level `~/.config/four-mcp-supertools/config.json` (or under `$XDG_CONFIG_HOME`); workspace edits from a language server that name any other file are refused as a whole (#143).
+- Server commands run one at a time per client and `workspace/applyEdit` is accepted only while one runs; a failed, stopped or timed-out command yields no edits (#143).
+- Workspace diagnostics list only files of the project below `directory`; links that do not resolve are refused (#143).
+- The tool call's `AbortSignal` now reaches LSP requests: a stopped call ends at once and sends `$/cancelRequest`; server start stays shared between callers (#143).
 - Dependencies updated (#180): `@modelcontextprotocol/sdk` 1.32.3, `@opencode-ai/plugin` 1.19.6, minimum versions for some transitive packages in `overrides`; plugin bundle rebuilt. `overrides` act on this repository and its committed bundle only; an install of the package resolves its dependencies on its own.
 - `@opencode/plugin` is no longer a dependency: its only runtime use was an identity helper. The V2 setup is typed by hand in `src/lib/v2-adapter.ts` and no longer checked against upstream types.
 - Where auto-detection runs the Go checks, `gate_run` tests with `go test -race ./...` and runs `go vet ./...` as its own step (#177). It falls back to plain `go test`, and says `no race run`, only when the race probe fails while the same probe without `-race` passes. In a PHP or Deno project the Go checks stay left out and are named as not run.

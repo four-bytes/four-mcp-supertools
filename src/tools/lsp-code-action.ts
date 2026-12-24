@@ -21,6 +21,8 @@ import type {
   LspRange,
   LspWorkspaceEdit,
 } from '../lib/lsp-client';
+import { currentSignal, withAbort } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { getLspRegistry } from '../lib/lsp-registry';
 import { applyWorkspaceEdit } from '../lib/workspace-edit';
 import type { FileChangeSummary, WorkspaceEditPreview } from '../lib/workspace-edit';
@@ -36,8 +38,8 @@ export interface CodeActionClientLike {
     timeout?: number
   ): Promise<LspCodeAction[]>;
   resolveCodeAction?(action: LspCodeAction, timeout?: number): Promise<LspCodeAction | null>;
-  executeCommand?(command: string, args?: unknown[], timeout?: number): Promise<unknown>;
-  drainApplyEdits?(): LspWorkspaceEdit[];
+  /** Resolves with the edits the command pushed. */
+  executeCommand?(command: string, args?: unknown[], timeout?: number): Promise<LspWorkspaceEdit[]>;
 }
 
 export interface CodeActionRegistryLike {
@@ -240,10 +242,13 @@ function mergeFiles(target: FileChangeSummary[], incoming: FileChangeSummary[]):
 async function applyEdits(
   summary: AppliedSummary,
   edits: LspWorkspaceEdit[],
-  dryRun: boolean
+  dryRun: boolean,
+  root: string
 ): Promise<void> {
   for (const edit of edits) {
-    const result = await applyWorkspaceEdit(edit, { dryRun });
+    currentSignal()?.throwIfAborted();
+    const result = await applyWorkspaceEdit(edit, { dryRun, root });
+    if (!result.applied) currentSignal()?.throwIfAborted();
     summary.totalEdits += result.totalEdits;
     mergeFiles(summary.files, result.files);
     if (result.preview) summary.preview.push(...result.preview);
@@ -260,9 +265,18 @@ async function executeLspCodeAction(
 ): Promise<ToolResult> {
   const configRoot = directory ?? process.cwd();
 
+  const absPath = resolveInProject(configRoot, args.filePath);
+  if (!absPath) {
+    return jsonResult({
+      available: false,
+      file: args.filePath,
+      hint: outsideProjectHint(args.filePath),
+    });
+  }
+
   let source: string;
   try {
-    source = await readFilePromise(args.filePath, 'utf-8');
+    source = await readFilePromise(absPath, 'utf-8');
   } catch {
     return jsonResult({
       available: false,
@@ -276,9 +290,9 @@ async function executeLspCodeAction(
     return jsonResult({ available: false, file: args.filePath, hint: range.error });
   }
 
-  const resolved = registry.resolveServer(args.filePath, { configRoot });
+  const resolved = registry.resolveServer(absPath, { configRoot });
   if (!resolved) {
-    const config = registry.findConfig(args.filePath, configRoot);
+    const config = registry.findConfig(absPath, configRoot);
     if (!config) {
       return jsonResult({
         available: false,
@@ -296,12 +310,14 @@ async function executeLspCodeAction(
     });
   }
 
-  const uri = pathToFileURL(args.filePath).href;
+  const uri = pathToFileURL(absPath).href;
   const { client, languageId } = resolved;
 
   try {
     await client.openDocument(uri, source, languageId);
     const actions = await client.codeAction(uri, range, { diagnostics: [] });
+    // The client reports an aborted request as "no actions".
+    currentSignal()?.throwIfAborted();
 
     if (args.mode !== 'apply') {
       return textResult(describeActions(actions, args.filePath, range));
@@ -350,15 +366,18 @@ async function executeLspCodeAction(
       }
     }
 
+    currentSignal()?.throwIfAborted();
+
     const dryRun = args.dryRun === true;
     const summary = emptySummary();
     let commandExecuted = false;
     let commandError: string | undefined;
+    let commandEdits: LspWorkspaceEdit[] = [];
 
     // Two atomic units: the action's own edit first, then edits a command pushes
     // through workspace/applyEdit. A failing command leaves the first edit applied.
     if (action.edit) {
-      await applyEdits(summary, [action.edit], dryRun);
+      await applyEdits(summary, [action.edit], dryRun, configRoot);
     }
 
     if (action.command && !dryRun) {
@@ -366,19 +385,21 @@ async function executeLspCodeAction(
         commandError = 'LSP client cannot execute commands';
       } else {
         try {
-          await client.executeCommand(action.command.command, action.command.arguments);
+          commandEdits = await client.executeCommand(
+            action.command.command,
+            action.command.arguments
+          );
           commandExecuted = true;
         } catch (err) {
+          currentSignal()?.throwIfAborted();
           commandError = err instanceof Error ? err.message : String(err);
         }
       }
     }
 
-    // Commands edit through `workspace/applyEdit`; apply whatever arrived.
-    if (commandExecuted) {
-      const drained = client.drainApplyEdits?.() ?? [];
-      if (drained.length > 0) await applyEdits(summary, drained, false);
-    }
+    // Commands edit through `workspace/applyEdit`; only a finished one has edits.
+    currentSignal()?.throwIfAborted();
+    if (commandEdits.length > 0) await applyEdits(summary, commandEdits, false, configRoot);
 
     logDebugEvent('lsp_code_action.apply', {
       filePath: args.filePath,
@@ -420,6 +441,8 @@ async function executeLspCodeAction(
         : {}),
     });
   } catch (err) {
+    // A stopped call rejects; it is not a result.
+    currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
       file: args.filePath,
@@ -437,7 +460,7 @@ async function executeLspCodeAction(
 export function createLspCodeActionTool(context: CodeActionToolContext = {}): ToolDefinition {
   return tool({
     description:
-      'List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic — any language with a registered LSP server. Returns compact path:line references, never full file contents.',
+      'List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic — any language with a registered LSP server. Returns compact path:line references, never full file contents. A stopped apply call may already have written the own edit of the action.',
     args: {
       filePath: z.string().describe('Absolute file path'),
       mode: z
@@ -467,7 +490,7 @@ export function createLspCodeActionTool(context: CodeActionToolContext = {}): To
     },
     execute: async (args, ctx) => {
       const registry = context.registry ?? getLspRegistry();
-      return executeLspCodeAction(args, ctx.directory, registry);
+      return withAbort(ctx.abort, () => executeLspCodeAction(args, ctx.directory, registry));
     },
   });
 }

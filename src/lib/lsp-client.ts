@@ -7,6 +7,8 @@
  */
 
 import { logDebugEvent } from './debug-logger';
+import { abortable, currentSignal } from './lsp-abort';
+import { CommandRunner } from './lsp-command';
 
 // ────────────────────────────────────────────────────────────────
 // Types
@@ -178,6 +180,9 @@ function normalizeDiagnosticReport(raw: unknown): Diagnostic[] | null {
   return null;
 }
 
+/** How long an unanswered command keeps the next one waiting. */
+const COMMAND_ANSWER_MS = 60_000;
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
@@ -202,7 +207,7 @@ export class LspClient {
   private nextId = 1;
   private pending = new Map<number | string, PendingRequest>();
   private diagnosticsCache = new Map<string, Diagnostic[]>();
-  private pendingApplyEdits: LspWorkspaceEdit[] = [];
+  private commands = new CommandRunner();
   private diagnosticsRevision = new Map<string, number>();
   private diagnosticsWaiters = new Map<string, Set<() => void>>();
   private serverCapabilities: Record<string, unknown> | null = null;
@@ -257,7 +262,8 @@ export class LspClient {
 
   /** Await this before sending requests to guarantee the LSP handshake is done. */
   private async _ensureInitialized(): Promise<void> {
-    if (this._initPromise) await this._initPromise;
+    // The handshake is shared: an aborted caller stops waiting, it goes on.
+    if (this._initPromise) await abortable(this._initPromise, currentSignal());
   }
 
   /** Public handshake barrier — capabilities are populated once this resolves. */
@@ -550,27 +556,30 @@ export class LspClient {
   }
 
   /**
-   * Execute a server command (`workspace/executeCommand`). Errors are NOT
-   * swallowed: the caller must know whether the action ran.
+   * Execute a server command and return the edits it pushed through
+   * `workspace/applyEdit`. Errors are NOT swallowed: the caller must know
+   * whether the action ran.
    */
-  async executeCommand(command: string, args?: unknown[], timeout = 10000): Promise<unknown> {
+  async executeCommand(
+    command: string,
+    args?: unknown[],
+    timeout = 10000
+  ): Promise<LspWorkspaceEdit[]> {
     if (!this.proc) throw new Error('LSP server not running');
     await this._ensureInitialized();
-    return this.request<unknown>(
-      'workspace/executeCommand',
-      { command, arguments: args ?? [] },
+    return this.commands.run(
+      () => {
+        const id = this.nextId;
+        const response = this.request<unknown>(
+          'workspace/executeCommand',
+          { command, arguments: args ?? [] },
+          Math.max(timeout, COMMAND_ANSWER_MS)
+        );
+        return { response, cancel: () => this.notify('$/cancelRequest', { id }) };
+      },
+      currentSignal(),
       timeout
     );
-  }
-
-  /**
-   * Take every WorkspaceEdit the server sent via `workspace/applyEdit` since the
-   * last drain. Commands that edit files use this instead of returning an edit.
-   */
-  drainApplyEdits(): LspWorkspaceEdit[] {
-    const edits = this.pendingApplyEdits;
-    this.pendingApplyEdits = [];
-    return edits;
   }
 
   /**
@@ -738,7 +747,6 @@ export class LspClient {
       pending.reject(new Error('LSP client shutting down'));
     }
     this.pending.clear();
-    this.pendingApplyEdits = [];
     this.proc = null;
     this._initPromise = null;
     logDebugEvent('lsp.shutdown', {});
@@ -756,7 +764,13 @@ export class LspClient {
    * Send a JSON-RPC 2.0 request and wait for the matching response.
    */
   private request<T>(method: string, params: unknown, timeout: number): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
+    // Start and stop are shared; a command is stopped by its runner.
+    const unbound = ['initialize', 'shutdown', 'workspace/executeCommand'].includes(method);
+    const signal = unbound ? undefined : currentSignal();
+    if (signal?.aborted) return Promise.reject(signal.reason as Error);
+
+    let cancel = (): void => {};
+    const response = new Promise<T>((resolve, reject) => {
       if (!this.proc || this.proc.killed) {
         reject(new Error('LSP server not running'));
         return;
@@ -785,7 +799,14 @@ export class LspClient {
         const msg = err instanceof Error ? err.message : String(err);
         reject(new Error(`Failed to send request: ${msg}`));
       }
+
+      cancel = () => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        this.notify('$/cancelRequest', { id });
+      };
     });
+    return abortable(response, signal, () => cancel());
   }
 
   /**
@@ -946,12 +967,12 @@ export class LspClient {
       // Code actions executed as commands edit files through `workspace/applyEdit`.
       if (message.method === 'workspace/applyEdit') {
         const params = message.params as { edit?: LspWorkspaceEdit } | undefined;
-        if (params?.edit) this.pendingApplyEdits.push(params.edit);
+        const applied = params?.edit ? this.commands.accept(params.edit) : false;
         try {
           this.sendMessage({
             jsonrpc: '2.0',
             id: message.id,
-            result: { applied: true },
+            result: { applied },
           });
         } catch {
           // Best effort
