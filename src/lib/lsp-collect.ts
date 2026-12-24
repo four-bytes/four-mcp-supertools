@@ -31,7 +31,11 @@ export interface DocumentCheck {
 
 export interface Collected {
   files: DocumentCheck[];
-  /** Unchanged files with errors, at most `maxOthers`. */
+  /**
+   * Unchanged files with errors, at most `maxOthers`, as the server last
+   * published them: it may not have looked at them again since this write, and
+   * a server that is only asked (pull) reports none.
+   */
   others: Array<{ uri: string; diagnostics: Diagnostic[] }>;
   othersOmitted: number;
 }
@@ -48,6 +52,8 @@ const DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
 const POLL_MS = 25;
 const PULL_EVERY_MS = 250;
 
+// Not the wall clock, which may be set back while we wait.
+const now = (): number => globalThis.performance.now();
 const hasPull = (client: LspClient): boolean => Boolean(client.capabilities?.diagnosticProvider);
 
 function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
@@ -57,7 +63,11 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   });
 }
 
-/** Waits for the answer about the version that was sent. */
+/**
+ * Waits for the answer about the version that was sent. A list with errors is
+ * an answer wherever it comes from. An empty one counts only when the server
+ * published it: some answer a pull with nothing while they are still reading.
+ */
 async function answer(
   client: LspClient,
   uri: string,
@@ -65,31 +75,36 @@ async function answer(
   deadline: number,
   settleMs: number
 ): Promise<DocumentCheck> {
-  let pulled: Diagnostic[] | null = null;
+  let pulled: Diagnostic[] = [];
+  let pulling = false;
   let nextPull = 0;
   let seen = '';
   let since = 0;
   let latest: Diagnostic[] = [];
 
-  while (Date.now() < deadline) {
+  while (now() < deadline) {
     if (!client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
-    if (hasPull(client) && Date.now() >= nextPull) {
-      nextPull = Date.now() + PULL_EVERY_MS;
-      // A request sent after the change is answered about the change.
-      pulled = (await client.documentDiagnostic(uri, deadline - Date.now())) ?? pulled;
+    // Not awaited: a request that hangs must not stop the reading of pushes.
+    if (hasPull(client) && !pulling && now() >= nextPull) {
+      pulling = true;
+      nextPull = now() + PULL_EVERY_MS;
+      void client.documentDiagnostic(uri, deadline - now()).then((result) => {
+        pulling = false;
+        if (result && client.documentVersion(uri) === version) pulled = result;
+      });
     }
     // A newer write took the document over: this one can no longer be answered.
     if (client.documentVersion(uri) !== version) break;
 
     const pushed = client.currentDiagnostics(uri);
-    const current = pushed?.length ? pushed : (pulled ?? pushed);
+    const current = pushed?.length ? pushed : pulled.length ? pulled : pushed;
     if (current) {
       latest = current;
       const shape = JSON.stringify(current);
       if (shape !== seen || client.busy) {
         seen = shape;
-        since = Date.now();
-      } else if (Date.now() - since >= settleMs) {
+        since = now();
+      } else if (now() - since >= settleMs) {
         return { uri, state: 'checked', diagnostics: current };
       }
     }
@@ -103,14 +118,14 @@ export async function collectDiagnostics(
   options: CollectOptions = {}
 ): Promise<Collected> {
   const { timeoutMs, settleMs, maxOthers } = { ...DEFAULTS, ...options };
-  const deadline = Date.now() + timeoutMs;
+  const deadline = now() + timeoutMs;
 
   // Every file first. A server still starting must not hold back the others.
   const sent = changed.map(({ uri, text, languageId, client }) => ({
     uri,
     client,
     version: client
-      ? within(client.openDocument(uri, text, languageId), deadline - Date.now())
+      ? within(client.openDocument(uri, text, languageId), deadline - now())
       : Promise.resolve(undefined),
   }));
   const versions = await Promise.all(sent.map((one) => one.version));

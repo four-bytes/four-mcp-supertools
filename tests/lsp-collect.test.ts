@@ -23,6 +23,28 @@ function check() {
   const all = [...docs.values()].map((d) => d.text).join(' ');
   for (const [uri, { text, version }] of docs) {
     if (text.includes('SILENT')) continue;
+    if (text.includes('PULLONLY') || text.includes('NEVERPULL')) {
+      if (text.includes('PUSHBAD')) publish(uri, version, [error('pushed')]);
+      if (text.includes('PUSHLATER')) setTimeout(() => publish(uri, version, [error('late')]), 600);
+      continue;
+    }
+    if (text.includes('TWOPASS')) {
+      publish(uri, version, []);
+      setTimeout(() => publish(uri, version, [error('second pass')]), 60);
+      continue;
+    }
+    if (text.includes('PLAIN')) {
+      // Publishes without a version, as some servers do.
+      const items = text.includes('BROKEN') ? [error('broken')] : [];
+      const wait = text.includes('SLOW') ? 500 : text.includes('AFTER') ? 900 : 0;
+      setTimeout(() => publish(uri, undefined, items), wait);
+      continue;
+    }
+    if (text.includes('OLDNUMBER')) {
+      // What the text before a close would have said, under its number.
+      publish(uri, 1, []);
+      continue;
+    }
     if (text.includes('INDEXING')) {
       send({ id: 900, method: 'window/workDoneProgress/create', params: { token: 'i' } });
       send({ method: '$/progress', params: { token: 'i', value: { kind: 'begin', title: 'x' } } });
@@ -43,12 +65,26 @@ process.stdin.on('data', (chunk) => {
     const msg = JSON.parse(buffer.slice(head[0].length, head[0].length + Number(head[1])));
     buffer = buffer.slice(head[0].length + Number(head[1]));
     const p = msg.params;
-    if (msg.method === 'initialize') send({ id: msg.id, result: { capabilities: {} } });
+    if (msg.method === 'initialize') {
+      if (process.argv[2] === 'hang') continue;
+      const capabilities = process.argv[2] === 'pull' ? { diagnosticProvider: {} } : {};
+      send({ id: msg.id, result: { capabilities } });
+    } else if (msg.method === 'textDocument/diagnostic') {
+      const text = docs.get(p.textDocument.uri)?.text ?? '';
+      if (!text.includes('NEVERPULL')) {
+        send({ id: msg.id, result: { kind: 'full', items: text.includes('PULLBAD') ? [error('pulled')] : [] } });
+      }
+    }
     else if (msg.method === 'textDocument/didOpen') { docs.set(p.textDocument.uri, p.textDocument); check(); }
     else if (msg.method === 'textDocument/didChange') {
       docs.set(p.textDocument.uri, { version: p.textDocument.version, text: p.contentChanges[0].text });
       check();
-    } else if (msg.method === 'textDocument/didClose') docs.delete(p.textDocument.uri);
+    } else if (msg.method === 'textDocument/didClose') {
+      docs.delete(p.textDocument.uri);
+      // Said late, about a file that is gone.
+      setTimeout(() => publish(p.textDocument.uri, undefined, [error('ghost')]), 30);
+      send({ method: 'textDocument/publishDiagnostics', params: { uri: p.textDocument.uri + '.closed', diagnostics: [error('was told')] } });
+    }
     else if (msg.method === 'shutdown') send({ id: msg.id, result: null });
     else if (msg.method === 'exit') process.exit(0);
   }
@@ -67,9 +103,9 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function server(): LspClient {
+function server(mode = ''): LspClient {
   const client = new LspClient();
-  client.spawn(['bun', join(dir, 'server.js')]);
+  client.spawn(['bun', join(dir, 'server.js'), mode]);
   clients.push(client);
   return client;
 }
@@ -139,11 +175,67 @@ describe('collectDiagnostics', () => {
     expect(now.othersOmitted).toBe(2);
   });
 
-  it('forgets a closed document', async () => {
+  it('tells the server about a closed document and keeps it gone', async () => {
     const client = server();
     await collectDiagnostics([doc(client, 'j', 'use k')], quick);
     client.closeDocument('file:///work/j');
+    await Bun.sleep(150);
+    expect(client.diagnosedUris()).toContain('file:///work/j.closed');
     expect(client.diagnosedUris()).not.toContain('file:///work/j');
     expect(client.documentVersion('file:///work/j')).toBe(0);
+  });
+
+  it('does not take an answer from before a close for the reopened text', async () => {
+    const client = server();
+    await collectDiagnostics([doc(client, 'r', 'fine')], quick);
+    client.closeDocument('file:///work/r');
+    const { files } = await collectDiagnostics([doc(client, 'r', 'OLDNUMBER')], quick);
+    expect(files[0].state).toBe('timeout');
+  });
+
+  it('does not take a late answer without a version for the new text', async () => {
+    const client = server();
+    const short = { timeoutMs: 200, settleMs: 80 };
+    await collectDiagnostics([doc(client, 'p', 'PLAIN SLOW')], short);
+    const { files } = await collectDiagnostics([doc(client, 'p', 'PLAIN AFTER BROKEN')], quick);
+    expect([files[0].state, messages(files[0])]).toEqual(['checked', ['broken']]);
+  });
+
+  it('does not believe an empty pull while nothing was published', async () => {
+    const { files } = await collectDiagnostics(
+      [doc(server('pull'), 'q', 'PULLONLY PUSHLATER')],
+      quick
+    );
+    expect(messages(files[0])).toEqual(['late']);
+    const silent = await collectDiagnostics([doc(server('pull'), 's', 'PULLONLY')], {
+      timeoutMs: 400,
+      settleMs: 80,
+    });
+    expect(silent.files[0].state).toBe('timeout');
+  });
+
+  it('takes errors from a pull, and reads pushes while a pull hangs', async () => {
+    const pulled = await collectDiagnostics([doc(server('pull'), 't', 'PULLONLY PULLBAD')], quick);
+    expect([pulled.files[0].state, messages(pulled.files[0])]).toEqual(['checked', ['pulled']]);
+    const hung = await collectDiagnostics([doc(server('pull'), 'u', 'NEVERPULL PUSHBAD')], quick);
+    expect([hung.files[0].state, messages(hung.files[0])]).toEqual(['checked', ['pushed']]);
+  });
+
+  it('waits for an answer to stand, for servers that report in passes', async () => {
+    const { files } = await collectDiagnostics([doc(server(), 'v', 'TWOPASS')], {
+      timeoutMs: 1500,
+      settleMs: 250,
+    });
+    expect(messages(files[0])).toEqual(['second pass']);
+  });
+
+  it('stays within its time when a server never starts, and serves the others', async () => {
+    const started = globalThis.performance.now();
+    const { files } = await collectDiagnostics(
+      [doc(server('hang'), 'w', 'x'), doc(server(), 'y', 'use z')],
+      { timeoutMs: 700, settleMs: 80 }
+    );
+    expect(globalThis.performance.now() - started).toBeLessThan(1500);
+    expect(files.map((f) => f.state)).toEqual(['indexing', 'timeout']);
   });
 });

@@ -16268,6 +16268,10 @@ class LspClient {
   openDocuments = new Set;
   documents = new Map;
   diagnosticsVersion = new Map;
+  lastVersion = new Map;
+  closed = new Set;
+  heard = new Set;
+  overdue = new Set;
   progress = new Set;
   spawn(serverCommand, opts) {
     if (this.proc) {
@@ -16328,7 +16332,7 @@ class LspClient {
           hover: { contentFormat: ["markdown", "plaintext"] },
           references: {},
           documentSymbol: {},
-          publishDiagnostics: {},
+          publishDiagnostics: { versionSupport: true },
           codeAction: {
             codeActionLiteralSupport: {
               codeActionKind: {
@@ -16378,9 +16382,15 @@ class LspClient {
     const known = this.documents.get(uri);
     if (known?.text === text)
       return known.version;
-    const version2 = (known?.version ?? 0) + 1;
+    const version2 = (this.lastVersion.get(uri) ?? 0) + 1;
+    if (version2 > 1 && (this.closed.has(uri) || !this.heard.has(uri)))
+      this.overdue.add(uri);
+    else
+      this.overdue.delete(uri);
+    this.heard.delete(uri);
+    this.closed.delete(uri);
+    this.lastVersion.set(uri, version2);
     this.documents.set(uri, { version: version2, text });
-    this.diagnosticsCache.delete(uri);
     this.diagnosticsVersion.delete(uri);
     if (known) {
       this.notify("textDocument/didChange", {
@@ -16400,6 +16410,7 @@ class LspClient {
     if (!this.documents.delete(uri))
       return;
     this.openDocuments.delete(uri);
+    this.closed.add(uri);
     this.diagnosticsCache.delete(uri);
     this.diagnosticsVersion.delete(uri);
     this.notify("textDocument/didClose", { textDocument: { uri } });
@@ -16539,7 +16550,7 @@ class LspClient {
   }
   waitForDiagnostics(uri, timeout = 1e4, since = 0) {
     if (!this.proc || this.getDiagnosticsRevision(uri) > since) {
-      return Promise.resolve(this.getDiagnostics(uri));
+      return Promise.resolve(this.currentDiagnostics(uri) ?? []);
     }
     return new Promise((resolvePromise) => {
       let done = false;
@@ -16556,7 +16567,7 @@ class LspClient {
           if (waiters2.size === 0)
             this.diagnosticsWaiters.delete(uri);
         }
-        resolvePromise(this.getDiagnostics(uri));
+        resolvePromise(this.currentDiagnostics(uri) ?? []);
       };
       timer = setTimeout(finish, timeout);
       timer.unref?.();
@@ -16839,8 +16850,16 @@ ${json2}`;
         const p = params;
         if (p?.uri) {
           const current = this.documentVersion(p.uri);
-          if (typeof p.version === "number" && p.version < current)
+          if (this.closed.has(p.uri))
             break;
+          if (typeof p.version === "number") {
+            if (current && p.version !== current)
+              break;
+          } else if (this.overdue.delete(p.uri)) {
+            this.heard.add(p.uri);
+            break;
+          }
+          this.heard.add(p.uri);
           this.diagnosticsVersion.set(p.uri, current);
           this.diagnosticsCache.set(p.uri, normalizeDiagnostics(p.diagnostics));
           this.diagnosticsRevision.set(p.uri, this.getDiagnosticsRevision(p.uri) + 1);

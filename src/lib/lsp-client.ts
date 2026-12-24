@@ -215,6 +215,13 @@ export class LspClient {
   private documents = new Map<string, { version: number; text: string }>();
   /** The document version the cached diagnostics belong to. */
   private diagnosticsVersion = new Map<string, number>();
+  /** Versions keep counting after a close, so an old answer never looks new. */
+  private lastVersion = new Map<string, number>();
+  private closed = new Set<string>();
+  /** Whether anything was published since the text was last sent. */
+  private heard = new Set<string>();
+  /** Answers without a version that may still belong to an earlier text. */
+  private overdue = new Set<string>();
   private progress = new Set<number | string>();
 
   /** Spawn the LSP server process. */
@@ -295,7 +302,7 @@ export class LspClient {
           hover: { contentFormat: ['markdown', 'plaintext'] },
           references: {},
           documentSymbol: {},
-          publishDiagnostics: {},
+          publishDiagnostics: { versionSupport: true },
           codeAction: {
             codeActionLiteralSupport: {
               codeActionKind: {
@@ -354,10 +361,15 @@ export class LspClient {
     await this._ensureInitialized();
     const known = this.documents.get(uri);
     if (known?.text === text) return known.version;
-    const version = (known?.version ?? 0) + 1;
+    const version = (this.lastVersion.get(uri) ?? 0) + 1;
+    // Nothing heard about the text before: its answer may still be on the way.
+    // Nor after a close, which many servers answer with an empty list.
+    if (version > 1 && (this.closed.has(uri) || !this.heard.has(uri))) this.overdue.add(uri);
+    else this.overdue.delete(uri);
+    this.heard.delete(uri);
+    this.closed.delete(uri);
+    this.lastVersion.set(uri, version);
     this.documents.set(uri, { version, text });
-    // What was said about the old text says nothing about the new one.
-    this.diagnosticsCache.delete(uri);
     this.diagnosticsVersion.delete(uri);
     if (known) {
       this.notify('textDocument/didChange', {
@@ -378,6 +390,7 @@ export class LspClient {
   closeDocument(uri: string): void {
     if (!this.documents.delete(uri)) return;
     this.openDocuments.delete(uri);
+    this.closed.add(uri);
     this.diagnosticsCache.delete(uri);
     this.diagnosticsVersion.delete(uri);
     this.notify('textDocument/didClose', { textDocument: { uri } });
@@ -646,7 +659,7 @@ export class LspClient {
    */
   waitForDiagnostics(uri: string, timeout = 10000, since = 0): Promise<Diagnostic[]> {
     if (!this.proc || this.getDiagnosticsRevision(uri) > since) {
-      return Promise.resolve(this.getDiagnostics(uri));
+      return Promise.resolve(this.currentDiagnostics(uri) ?? []);
     }
 
     return new Promise<Diagnostic[]>((resolvePromise) => {
@@ -662,7 +675,8 @@ export class LspClient {
           waiters.delete(finish);
           if (waiters.size === 0) this.diagnosticsWaiters.delete(uri);
         }
-        resolvePromise(this.getDiagnostics(uri));
+        // Never what was said about an earlier text.
+        resolvePromise(this.currentDiagnostics(uri) ?? []);
       };
 
       timer = setTimeout(finish, timeout);
@@ -1059,8 +1073,16 @@ export class LspClient {
         };
         if (p?.uri) {
           const current = this.documentVersion(p.uri);
-          // A late answer about an older text must not replace the newer one.
-          if (typeof p.version === 'number' && p.version < current) break;
+          // A late answer about another text must not replace the current one,
+          // nor bring a closed document back.
+          if (this.closed.has(p.uri)) break;
+          if (typeof p.version === 'number') {
+            if (current && p.version !== current) break;
+          } else if (this.overdue.delete(p.uri)) {
+            this.heard.add(p.uri);
+            break;
+          }
+          this.heard.add(p.uri);
           this.diagnosticsVersion.set(p.uri, current);
           this.diagnosticsCache.set(p.uri, normalizeDiagnostics(p.diagnostics));
           this.diagnosticsRevision.set(p.uri, this.getDiagnosticsRevision(p.uri) + 1);
