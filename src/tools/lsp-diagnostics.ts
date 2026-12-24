@@ -3,11 +3,16 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { readdirSync, type Dirent } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RegistryLogger } from '../lib/modules/registry';
 import { abortable, stoppable } from '../lib/lsp-abort';
-import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
+import {
+  isBelow,
+  outsideProjectHint,
+  projectFilter,
+  resolveInProject,
+} from '../lib/project-boundary';
 import type { Diagnostic, LspClient, WorkspaceDiagnosticReport } from '../lib/lsp-client';
 import { getLspRegistry, type LspRegistry, type ServerConfig } from '../lib/lsp-registry.js';
 
@@ -209,11 +214,32 @@ function emptyOutput(
   };
 }
 
-function collectWorkspaceReports(client: LspClient, baseDir: string): RawEntry[] {
+/**
+ * The file a workspace report may be shown for, or null. A server rooted above
+ * the project reports beyond it, and messages can quote those files.
+ */
+function reportFilter(root: string, baseDir: string): (uri: string) => string | null {
+  const inProject = projectFilter(root);
+  return (uri) => {
+    if (!uri.startsWith('file:')) return null;
+    let file: string;
+    try {
+      file = fileURLToPath(uri);
+    } catch {
+      return null;
+    }
+    return inProject(file) && isBelow(baseDir, file) ? file : null;
+  };
+}
+
+function collectWorkspaceReports(
+  client: LspClient,
+  shown: (uri: string) => string | null
+): RawEntry[] {
   const entries: RawEntry[] = [];
   for (const uri of client.openDocuments) {
-    const file = uriToPath(uri);
-    if (file !== baseDir && !file.startsWith(baseDir + sep)) continue;
+    const file = shown(uri);
+    if (file === null) continue;
     for (const diagnostic of client.getDiagnostics(uri)) {
       entries.push({ file, diagnostic });
     }
@@ -339,12 +365,16 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
           reports = await client.workspaceDiagnostics(timeoutMs);
         }
         ctx.abort?.throwIfAborted();
+        const shown = reportFilter(root, baseDir);
         if (reports) {
-          entries = reports.flatMap((report) =>
-            report.diagnostics.map((diagnostic) => ({ file: uriToPath(report.uri), diagnostic }))
-          );
+          entries = reports.flatMap((report) => {
+            const file = shown(report.uri);
+            return file === null
+              ? []
+              : report.diagnostics.map((diagnostic) => ({ file, diagnostic }));
+          });
         } else {
-          entries = collectWorkspaceReports(client, baseDir);
+          entries = collectWorkspaceReports(client, shown);
           const openCount = new Set(entries.map((entry) => entry.file)).size;
           fallbackHint =
             openCount > 0

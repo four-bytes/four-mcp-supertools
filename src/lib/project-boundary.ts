@@ -9,18 +9,17 @@
  * repository's worktrees and the folders the user lists in their own config.
  */
 
-import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { gitTopLevel, isWithin, verifiedWorktrees } from './project-git';
 
-const MAX_LINK_HOPS = 40;
-
 /**
  * Real location of a path that may not exist yet: the existing part is resolved,
- * the missing rest is appended. Null when it cannot be determined.
+ * the missing rest is appended. Null when it cannot be determined, which
+ * includes every link that does not resolve: it would decide where a write lands.
  */
-function realLocation(path: string, hops = 0): string | null {
+function realLocation(path: string): string | null {
   try {
     return realpathSync(path);
   } catch (err) {
@@ -30,19 +29,16 @@ function realLocation(path: string, hops = 0): string | null {
 
   const parent = dirname(path);
   if (parent === path) return null;
-  const realParent = realLocation(parent, hops);
+  const realParent = realLocation(parent);
   if (realParent === null) return null;
   const candidate = join(realParent, basename(path));
 
-  // A link whose target is missing still decides where a write would land.
-  let target: string;
   try {
-    target = readlinkSync(candidate);
+    if (lstatSync(candidate).isSymbolicLink()) return null;
   } catch {
-    return candidate;
+    // Nothing there yet.
   }
-  if (hops >= MAX_LINK_HOPS) return null;
-  return realLocation(resolve(realParent, target), hops + 1);
+  return candidate;
 }
 
 /**
@@ -79,19 +75,57 @@ function userFolders(project: string): string[] {
   });
 }
 
+/**
+ * The checkout around the context directory, unless it holds the home directory
+ * (a dotfiles repository, or one at `/`): that would open everything, so git
+ * then widens nothing.
+ */
+function usableTop(context: string): string | null {
+  const top = gitTopLevel(context);
+  const home = realLocation(process.env.HOME || homedir());
+  return top !== null && home !== null && isWithin(top, home) ? null : top;
+}
+
+/** True when `path` really lies at or below `dir`. */
+export function isBelow(dir: string, path: string): boolean {
+  const realDir = realLocation(resolve(dir));
+  const target = realLocation(path);
+  return realDir !== null && target !== null && isWithin(realDir, target);
+}
+
+/**
+ * Test for "lies in the project of context directory `root`". Build one per tool
+ * call when many paths have to be judged: the worktree list is then read once.
+ */
+export function projectFilter(root: string): (path: string) => boolean {
+  const context = realLocation(resolve(root));
+  if (context === null) return () => false;
+
+  let top: string | null | undefined;
+  let listed: string[] | undefined;
+  let worktrees: string[] | undefined;
+
+  return (path) => {
+    // Callers open the path as given, so only the checked, normal form counts.
+    if (resolve(path) !== path) return false;
+    const target = realLocation(path);
+    if (target === null) return false;
+    const inside = (dir: string): boolean => isWithin(dir, target);
+    if (inside(context)) return true;
+
+    if (top === undefined) top = usableTop(context);
+    if (top !== null && inside(top)) return true;
+    listed ??= userFolders(top ?? context);
+    if (listed.some(inside)) return true;
+    // Asked last: the only step that starts a process.
+    worktrees ??= top === null ? [] : verifiedWorktrees(top);
+    return worktrees.some(inside);
+  };
+}
+
 /** True when `path` (absolute) really lies in the project of context directory `root`. */
 export function isInProject(root: string, path: string): boolean {
-  const context = realLocation(resolve(root));
-  const target = realLocation(path);
-  if (context === null || target === null) return false;
-  if (isWithin(context, target)) return true;
-
-  const top = gitTopLevel(context);
-  const inside = (dir: string): boolean => isWithin(dir, target);
-  if (top !== null && inside(top)) return true;
-  if (userFolders(top ?? context).some(inside)) return true;
-  // Asked last: the only step that starts a process.
-  return top !== null && verifiedWorktrees(top).some(inside);
+  return projectFilter(root)(path);
 }
 
 /**

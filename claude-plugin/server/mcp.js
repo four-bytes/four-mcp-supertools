@@ -16339,10 +16339,10 @@ var GIT_TIMEOUT_MS = 5000;
 var init_project_git = () => {};
 
 // src/lib/project-boundary.ts
-import { readFileSync as readFileSync11, readlinkSync, realpathSync as realpathSync2 } from "fs";
+import { lstatSync as lstatSync3, readFileSync as readFileSync11, realpathSync as realpathSync2 } from "fs";
 import { homedir as homedir2 } from "os";
 import { basename as basename7, dirname as dirname6, isAbsolute as isAbsolute2, join as join12, resolve as resolve10 } from "path";
-function realLocation(path, hops = 0) {
+function realLocation(path) {
   try {
     return realpathSync2(path);
   } catch (err2) {
@@ -16353,19 +16353,15 @@ function realLocation(path, hops = 0) {
   const parent = dirname6(path);
   if (parent === path)
     return null;
-  const realParent = realLocation(parent, hops);
+  const realParent = realLocation(parent);
   if (realParent === null)
     return null;
   const candidate = join12(realParent, basename7(path));
-  let target;
   try {
-    target = readlinkSync(candidate);
-  } catch {
-    return candidate;
-  }
-  if (hops >= MAX_LINK_HOPS)
-    return null;
-  return realLocation(resolve10(realParent, target), hops + 1);
+    if (lstatSync3(candidate).isSymbolicLink())
+      return null;
+  } catch {}
+  return candidate;
 }
 function userFolders(project) {
   const home = process.env.HOME || homedir2();
@@ -16391,20 +16387,45 @@ function userFolders(project) {
     return location === null ? [] : [location];
   });
 }
-function isInProject(root, path) {
-  const context = realLocation(resolve10(root));
-  const target = realLocation(path);
-  if (context === null || target === null)
-    return false;
-  if (isWithin(context, target))
-    return true;
+function usableTop(context) {
   const top = gitTopLevel(context);
-  const inside = (dir) => isWithin(dir, target);
-  if (top !== null && inside(top))
-    return true;
-  if (userFolders(top ?? context).some(inside))
-    return true;
-  return top !== null && verifiedWorktrees(top).some(inside);
+  const home = realLocation(process.env.HOME || homedir2());
+  return top !== null && home !== null && isWithin(top, home) ? null : top;
+}
+function isBelow(dir, path) {
+  const realDir = realLocation(resolve10(dir));
+  const target = realLocation(path);
+  return realDir !== null && target !== null && isWithin(realDir, target);
+}
+function projectFilter(root) {
+  const context = realLocation(resolve10(root));
+  if (context === null)
+    return () => false;
+  let top;
+  let listed;
+  let worktrees;
+  return (path) => {
+    if (resolve10(path) !== path)
+      return false;
+    const target = realLocation(path);
+    if (target === null)
+      return false;
+    const inside = (dir) => isWithin(dir, target);
+    if (inside(context))
+      return true;
+    if (top === undefined)
+      top = usableTop(context);
+    if (top !== null && inside(top))
+      return true;
+    listed ??= userFolders(top ?? context);
+    if (listed.some(inside))
+      return true;
+    worktrees ??= top === null ? [] : verifiedWorktrees(top);
+    return worktrees.some(inside);
+  };
+}
+function isInProject(root, path) {
+  return projectFilter(root)(path);
 }
 function resolveInProject(root, input, base = root) {
   const path = resolve10(base, input);
@@ -16413,9 +16434,44 @@ function resolveInProject(root, input, base = root) {
 function outsideProjectHint(path) {
   return `Path is outside the project: ${path}`;
 }
-var MAX_LINK_HOPS = 40;
 var init_project_boundary = __esm(() => {
   init_project_git();
+});
+
+// src/lib/lsp-command.ts
+class CommandRunner {
+  queue = Promise.resolve();
+  collecting = null;
+  accept(edit) {
+    this.collecting?.push(edit);
+    return this.collecting !== null;
+  }
+  async run(send, signal, timeout) {
+    let release = () => {};
+    const done = new Promise((resolve11) => release = resolve11);
+    const turn = this.queue;
+    this.queue = turn.then(() => done);
+    let sent;
+    try {
+      await abortable(turn, signal);
+      signal?.throwIfAborted();
+      const edits = [];
+      this.collecting = edits;
+      sent = send();
+      const limit = AbortSignal.timeout(timeout);
+      await abortable(sent.response, signal ? AbortSignal.any([signal, limit]) : limit, sent.cancel);
+      return edits;
+    } finally {
+      this.collecting = null;
+      if (sent)
+        sent.response.then(release, release);
+      else
+        release();
+    }
+  }
+}
+var init_lsp_command = __esm(() => {
+  init_lsp_abort();
 });
 
 // src/lib/lsp-client.ts
@@ -16500,7 +16556,7 @@ class LspClient {
   nextId = 1;
   pending = new Map;
   diagnosticsCache = new Map;
-  pendingApplyEdits = [];
+  commands = new CommandRunner;
   diagnosticsRevision = new Map;
   diagnosticsWaiters = new Map;
   serverCapabilities = null;
@@ -16730,12 +16786,11 @@ class LspClient {
     if (!this.proc)
       throw new Error("LSP server not running");
     await this._ensureInitialized();
-    return this.request("workspace/executeCommand", { command, arguments: args2 ?? [] }, timeout);
-  }
-  drainApplyEdits() {
-    const edits = this.pendingApplyEdits;
-    this.pendingApplyEdits = [];
-    return edits;
+    return this.commands.run(() => {
+      const id = this.nextId;
+      const response = this.request("workspace/executeCommand", { command, arguments: args2 ?? [] }, Math.max(timeout, COMMAND_ANSWER_MS));
+      return { response, cancel: () => this.notify("$/cancelRequest", { id }) };
+    }, currentSignal(), timeout);
   }
   getDiagnostics(uri) {
     return this.diagnosticsCache.get(uri) ?? [];
@@ -16851,7 +16906,6 @@ class LspClient {
       pending.reject(new Error("LSP client shutting down"));
     }
     this.pending.clear();
-    this.pendingApplyEdits = [];
     this.proc = null;
     this._initPromise = null;
     logDebugEvent("lsp.shutdown", {});
@@ -16861,8 +16915,8 @@ class LspClient {
     return this.proc !== null && !this.proc.killed && this.proc.exitCode === null;
   }
   request(method, params, timeout) {
-    const shared = method === "initialize" || method === "shutdown";
-    const signal = shared ? undefined : currentSignal();
+    const unbound = ["initialize", "shutdown", "workspace/executeCommand"].includes(method);
+    const signal = unbound ? undefined : currentSignal();
     if (signal?.aborted)
       return Promise.reject(signal.reason);
     let cancel = () => {};
@@ -17012,13 +17066,12 @@ ${json2}`;
       logDebugEvent("lsp.server-request", { method: message.method });
       if (message.method === "workspace/applyEdit") {
         const params = message.params;
-        if (params?.edit)
-          this.pendingApplyEdits.push(params.edit);
+        const applied = params?.edit ? this.commands.accept(params.edit) : false;
         try {
           this.sendMessage({
             jsonrpc: "2.0",
             id: message.id,
-            result: { applied: true }
+            result: { applied }
           });
         } catch {}
         return;
@@ -17069,9 +17122,11 @@ ${json2}`;
     }
   }
 }
+var COMMAND_ANSWER_MS = 60000;
 var init_lsp_client = __esm(() => {
   init_debug_logger();
   init_lsp_abort();
+  init_lsp_command();
 });
 
 // src/lib/binary-probe.ts
@@ -17533,15 +17588,17 @@ __export(exports_lsp_references, {
 });
 import { relative as relative4 } from "path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
-function toRelativePath(uri, baseDir) {
-  let filePath = uri;
-  if (uri.startsWith("file://")) {
-    try {
-      filePath = fileURLToPath2(uri);
-    } catch {
-      filePath = uri.slice(7);
-    }
+function uriToPath(uri) {
+  if (!uri.startsWith("file://"))
+    return uri;
+  try {
+    return fileURLToPath2(uri);
+  } catch {
+    return uri.slice(7);
   }
+}
+function toRelativePath(uri, baseDir) {
+  const filePath = uriToPath(uri);
   const rel = relative4(baseDir, filePath);
   if (rel.startsWith("..") || rel === "")
     return filePath;
@@ -17646,8 +17703,11 @@ var init_lsp_references = __esm(() => {
       await client.openDocument(uri, fileText, languageId);
       const rawReferences = await client.references(uri, lspLine, lspChar);
       ctx.abort?.throwIfAborted();
-      const truncated = rawReferences.length > validatedMax;
-      const limited = rawReferences.slice(0, validatedMax);
+      const inProject = projectFilter(root);
+      const found = rawReferences.filter((loc) => inProject(uriToPath(loc.uri)));
+      const outside = rawReferences.length - found.length;
+      const truncated = found.length > validatedMax;
+      const limited = found.slice(0, validatedMax);
       const references = limited.map((loc) => ({
         file: toRelativePath(loc.uri, baseDir),
         line: loc.range.start.line + 1,
@@ -17667,10 +17727,15 @@ var init_lsp_references = __esm(() => {
         references,
         truncated
       };
+      const hints = [];
       if (truncated) {
-        const remaining = rawReferences.length - validatedMax;
-        output.hint = `Only showing ${validatedMax} of ${rawReferences.length} references. \u2026and ${remaining} more.`;
+        const remaining = found.length - validatedMax;
+        hints.push(`Only showing ${validatedMax} of ${found.length} references. \u2026and ${remaining} more.`);
       }
+      if (outside > 0)
+        hints.push(`${outside} references outside the project are not listed.`);
+      if (hints.length > 0)
+        output.hint = hints.join(" ");
       return {
         title: "LSP References",
         output: JSON.stringify(output),
@@ -18190,6 +18255,7 @@ var init_file_outline = __esm(() => {
           metadata: { files: files.length, symbols: symbolCount }
         };
       } catch (error45) {
+        ctx.abort?.throwIfAborted();
         const message = error45 instanceof Error ? error45.message : String(error45);
         logDebugEvent("file_outline.error", { error: message });
         return {
@@ -18206,7 +18272,7 @@ var init_file_outline = __esm(() => {
 // src/lib/workspace-edit.ts
 import { readFile as readFilePromise, writeFile as writeFilePromise } from "fs/promises";
 import { fileURLToPath as fileURLToPath3 } from "url";
-function uriToPath(uri) {
+function uriToPath2(uri) {
   if (!uri.startsWith("file:")) {
     throw new Error(`Unsupported URI (only file: URIs are supported): ${uri}`);
   }
@@ -18223,7 +18289,7 @@ function isTextDocumentEdit(entry) {
 function normalizeWorkspaceEdit(edit) {
   const result = new Map;
   const add = (uri, edits) => {
-    const path = uriToPath(uri);
+    const path = uriToPath2(uri);
     const existing = result.get(path);
     if (existing)
       existing.push(...edits);
@@ -18392,6 +18458,7 @@ async function applyWorkspaceEdit(edit, opts) {
   const written = [];
   try {
     for (const snapshot of snapshots) {
+      currentSignal()?.throwIfAborted();
       await writeFile2(snapshot.path, snapshot.updated);
       written.push({ path: snapshot.path, original: snapshot.original });
     }
@@ -18421,6 +18488,7 @@ async function applyWorkspaceEdit(edit, opts) {
 }
 var DEFAULT_PREVIEW_LIMIT = 20;
 var init_workspace_edit = __esm(() => {
+  init_lsp_abort();
   init_project_boundary();
 });
 
@@ -18543,7 +18611,10 @@ function mergeFiles(target, incoming) {
 }
 async function applyEdits(summary, edits, dryRun, root) {
   for (const edit of edits) {
+    currentSignal()?.throwIfAborted();
     const result = await applyWorkspaceEdit(edit, { dryRun, root });
+    if (!result.applied)
+      currentSignal()?.throwIfAborted();
     summary.totalEdits += result.totalEdits;
     mergeFiles(summary.files, result.files);
     if (result.preview)
@@ -18644,10 +18715,12 @@ async function executeLspCodeAction(args2, directory, registry2) {
         action = resolvedAction.edit ? { ...resolvedAction, title: resolvedAction.title || action.title } : { ...action, ...resolvedAction, title: resolvedAction.title || action.title };
       }
     }
+    currentSignal()?.throwIfAborted();
     const dryRun = args2.dryRun === true;
     const summary = emptySummary();
     let commandExecuted = false;
     let commandError;
+    let commandEdits = [];
     if (action.edit) {
       await applyEdits(summary, [action.edit], dryRun, configRoot);
     }
@@ -18656,18 +18729,17 @@ async function executeLspCodeAction(args2, directory, registry2) {
         commandError = "LSP client cannot execute commands";
       } else {
         try {
-          await client.executeCommand(action.command.command, action.command.arguments);
+          commandEdits = await client.executeCommand(action.command.command, action.command.arguments);
           commandExecuted = true;
         } catch (err2) {
+          currentSignal()?.throwIfAborted();
           commandError = err2 instanceof Error ? err2.message : String(err2);
         }
       }
     }
-    if (commandExecuted) {
-      const drained = client.drainApplyEdits?.() ?? [];
-      if (drained.length > 0)
-        await applyEdits(summary, drained, false, configRoot);
-    }
+    currentSignal()?.throwIfAborted();
+    if (commandEdits.length > 0)
+      await applyEdits(summary, commandEdits, false, configRoot);
     logDebugEvent("lsp_code_action.apply", {
       filePath: args2.filePath,
       range,
@@ -18702,6 +18774,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
       } : {}
     });
   } catch (err2) {
+    currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
       file: args2.filePath,
@@ -18751,7 +18824,7 @@ __export(exports_lsp_diagnostics, {
   createLspDiagnosticsTool: () => createLspDiagnosticsTool
 });
 import { readdirSync as readdirSync4 } from "fs";
-import { join as join14, relative as relative6, resolve as resolve13, sep as sep3 } from "path";
+import { join as join14, relative as relative6, resolve as resolve13 } from "path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "url";
 function parseSeverityFilter(input) {
   const value = (input ?? "error").trim().toLowerCase();
@@ -18784,7 +18857,7 @@ function clamp(value, min, max) {
     return min;
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
-function uriToPath2(uri) {
+function uriToPath3(uri) {
   if (!uri.startsWith("file://"))
     return uri;
   try {
@@ -18794,7 +18867,7 @@ function uriToPath2(uri) {
   }
 }
 function toRelativePath2(uriOrPath, baseDir) {
-  const filePath = uriToPath2(uriOrPath);
+  const filePath = uriToPath3(uriOrPath);
   const rel = relative6(baseDir, filePath);
   if (rel.startsWith("..") || rel === "")
     return filePath;
@@ -18870,11 +18943,25 @@ function emptyOutput(scope, file2, hint) {
     metadata: { scope, file: file2, available: false, count: 0, truncated: false }
   };
 }
-function collectWorkspaceReports(client, baseDir) {
+function reportFilter(root, baseDir) {
+  const inProject = projectFilter(root);
+  return (uri) => {
+    if (!uri.startsWith("file:"))
+      return null;
+    let file2;
+    try {
+      file2 = fileURLToPath4(uri);
+    } catch {
+      return null;
+    }
+    return inProject(file2) && isBelow(baseDir, file2) ? file2 : null;
+  };
+}
+function collectWorkspaceReports(client, shown) {
   const entries = [];
   for (const uri of client.openDocuments) {
-    const file2 = uriToPath2(uri);
-    if (file2 !== baseDir && !file2.startsWith(baseDir + sep3))
+    const file2 = shown(uri);
+    if (file2 === null)
       continue;
     for (const diagnostic of client.getDiagnostics(uri)) {
       entries.push({ file: file2, diagnostic });
@@ -18947,10 +19034,14 @@ function createLspDiagnosticsTool(options = {}) {
           reports = await client.workspaceDiagnostics(timeoutMs);
         }
         ctx.abort?.throwIfAborted();
+        const shown = reportFilter(root, baseDir);
         if (reports) {
-          entries = reports.flatMap((report) => report.diagnostics.map((diagnostic) => ({ file: uriToPath2(report.uri), diagnostic })));
+          entries = reports.flatMap((report) => {
+            const file2 = shown(report.uri);
+            return file2 === null ? [] : report.diagnostics.map((diagnostic) => ({ file: file2, diagnostic }));
+          });
         } else {
-          entries = collectWorkspaceReports(client, baseDir);
+          entries = collectWorkspaceReports(client, shown);
           const openCount = new Set(entries.map((entry) => entry.file)).size;
           fallbackHint = openCount > 0 ? `Server does not provide workspace pull diagnostics; showing cached diagnostics for ${openCount} open document(s).` : "Server does not provide workspace pull diagnostics. Run lsp_diagnostics on a file first, then retry.";
         }
@@ -23616,6 +23707,7 @@ async function executeLspRename(args2, directory, registry2) {
     try {
       workspaceEdit = await client.rename(uri, located.line, located.character, args2.newName);
     } catch (err2) {
+      currentSignal()?.throwIfAborted();
       return jsonResult2({
         available: true,
         file: args2.filePath,
@@ -23632,7 +23724,10 @@ async function executeLspRename(args2, directory, registry2) {
       });
     }
     const dryRun = args2.preview === true || args2.dry_run === true;
+    currentSignal()?.throwIfAborted();
     const applied = await applyWorkspaceEdit(workspaceEdit, { dryRun, root: configRoot });
+    if (!applied.applied)
+      currentSignal()?.throwIfAborted();
     logDebugEvent("rename_symbol.lsp", {
       filePath: args2.filePath,
       oldName: args2.oldName,
@@ -23657,6 +23752,7 @@ async function executeLspRename(args2, directory, registry2) {
       ...applied.error ? { error: applied.error } : {}
     });
   } catch (err2) {
+    currentSignal()?.throwIfAborted();
     return jsonResult2({
       available: true,
       file: args2.filePath,
@@ -23694,7 +23790,15 @@ function createRenameSymbolTool(context = {}) {
         if (modules && !modules.includes("php")) {
           return moduleRefusal("php", args2.filePath);
         }
-        const result = await renameSymbol(args2);
+        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args2.filePath);
+        if (!filePath) {
+          return jsonResult2({
+            available: false,
+            file: args2.filePath,
+            hint: outsideProjectHint(args2.filePath)
+          });
+        }
+        const result = await renameSymbol({ ...args2, filePath });
         if (!result.success) {
           throw new Error(`rename_symbol failed: ${result.error}`);
         }

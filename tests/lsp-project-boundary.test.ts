@@ -124,6 +124,63 @@ describe('project boundary', () => {
   });
 });
 
+describe('links and unusual paths', () => {
+  it('refuses a dangling link, also one that leaves through another link', () => {
+    mkdirSync(join(outside, 'deep'));
+    symlinkSync(join(outside, 'deep'), join(project, 'hop'));
+    // Lexically this stays inside; followed physically it lands outside.
+    symlinkSync('hop/../later.ts', join(project, 'sly.ts'));
+    expect(resolveInProject(project, 'sly.ts')).toBeNull();
+    expect(resolveInProject(project, 'dangling.ts/below.ts')).toBeNull();
+  });
+
+  it('refuses a link loop', () => {
+    symlinkSync('loop-b', join(project, 'loop-a'));
+    symlinkSync('loop-a', join(project, 'loop-b'));
+    expect(resolveInProject(project, 'loop-a')).toBeNull();
+    expect(resolveInProject(project, 'loop-a/new.ts')).toBeNull();
+  });
+
+  it('refuses a path that is not in normal form', () => {
+    for (const path of [`${project}/dir-link/../inside.ts`, `${project}//inside.ts`, 'inside.ts']) {
+      expect([path, isInProject(project, path)]).toEqual([path, false]);
+    }
+  });
+
+  it('refuses encoded and non-file URIs from a server', async () => {
+    const insert = {
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      newText: 'z',
+    };
+    const inProject = pathToFileURL(project).href;
+    for (const uri of [
+      `${inProject}/%2E%2E/other/secret.ts`,
+      `${inProject}/%2e%2e%2Fother%2Fsecret.ts`,
+      'untitled:secret.ts',
+      'https://example.org/secret.ts',
+    ]) {
+      const result = await applyWorkspaceEdit({ changes: { [uri]: [insert] } }, { root: project });
+      expect([uri, result.applied, typeof result.error]).toEqual([uri, false, 'string']);
+    }
+    expect(readFileSync(join(outside, 'secret.ts'), 'utf8')).toBe('export const secretName = 1;\n');
+  });
+
+  it('refuses file operations outside the project', async () => {
+    const target = pathToFileURL(join(outside, 'secret.ts')).href;
+    const fresh = pathToFileURL(join(outside, 'fresh.ts')).href;
+    for (const operation of [
+      { kind: 'create', uri: fresh },
+      { kind: 'rename', oldUri: target, newUri: fresh },
+      { kind: 'delete', uri: target },
+    ]) {
+      const result = await applyWorkspaceEdit({ documentChanges: [operation] }, { root: project });
+      expect([operation.kind, result.applied]).toEqual([operation.kind, false]);
+    }
+    expect(existsSync(join(outside, 'fresh.ts'))).toBe(false);
+    expect(existsSync(join(outside, 'secret.ts'))).toBe(true);
+  });
+});
+
 describe('LSP tools stay inside the project', () => {
   const tools: Array<[string, ToolDefinition, (path: string) => Record<string, unknown>]> = [
     ['lsp_hover', lspHoverTool, (path) => ({ file_path: path, line: 1 })],

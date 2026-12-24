@@ -447,6 +447,7 @@ const fileOutlineDefinition = tool({
         metadata: { files: files.length, symbols: symbolCount },
       };
     } catch (error: unknown) {
+      ctx.abort?.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       logDebugEvent('file_outline.error', { error: message });
       return {

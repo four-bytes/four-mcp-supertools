@@ -344,6 +344,38 @@ describe('lsp_diagnostics tool — pull diagnostics', () => {
     const files = (result.diagnostics as Array<{ file: string }>).map((d) => d.file);
     expect(files).toEqual(['./src/a.ts', './src/a.ts']);
   });
+
+  it('leaves out workspace reports for files beyond the project', async () => {
+    const report = (path: string) => ({
+      uri: 'file://' + path,
+      kind: 'full',
+      items: [ITEMS[0]],
+    });
+    const workspace = [
+      report(join(testDir, 'src', 'a.ts')),
+      report(join(testDir, '..', 'x.ts')),
+      { uri: 'untitled:scratch.ts', kind: 'full', items: [ITEMS[0]] },
+      report(join(testDir, 'top.ts')),
+    ];
+    await registerMock({ capabilities: PULL_CAPS, items: [], workspace });
+
+    const result = parseResult(
+      await lspDiagnosticsTool.execute({ workspace: true, severity: 'all' }, mockCtx(testDir))
+    );
+
+    const files = (result.diagnostics as Array<{ file: string }>).map((d) => d.file);
+    expect(files).toEqual(['./src/a.ts', './top.ts']);
+
+    const narrowed = parseResult(
+      await lspDiagnosticsTool.execute(
+        { workspace: true, directory: join(testDir, 'src'), severity: 'all' },
+        mockCtx(testDir)
+      )
+    );
+    expect((narrowed.diagnostics as Array<{ file: string }>).map((d) => d.file)).toEqual([
+      './a.ts',
+    ]);
+  });
 });
 
 describe('lsp_diagnostics tool — unavailable paths', () => {

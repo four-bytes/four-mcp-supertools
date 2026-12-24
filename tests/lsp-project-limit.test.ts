@@ -19,7 +19,19 @@ import { getLspRegistry, resetLspRegistry } from '../src/lib/lsp-registry';
 import { fileOutlineTool } from '../src/tools/file-outline';
 import { toolString } from './helpers';
 
-const ENV_KEYS = ['XDG_CONFIG_HOME', 'PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'];
+const ENV_KEYS = [
+  'HOME',
+  'XDG_CONFIG_HOME',
+  'PATH',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_KEY_0',
+  'GIT_CONFIG_VALUE_0',
+];
 
 let saved: Array<[string, string | undefined]>;
 let base: string;
@@ -136,6 +148,18 @@ describe('project limit: checkout and worktrees', () => {
     }
   });
 
+  it('widens nothing when the checkout holds the home directory', () => {
+    // A dotfiles repository as home, or one above it (as with a repository at `/`).
+    for (const home of [repo, join(repo, 'sub', 'me')]) {
+      mkdirSync(home, { recursive: true });
+      process.env.HOME = home;
+      const context = join(repo, 'sub');
+      expect(isInProject(context, join(repo, 'a.ts'))).toBe(false);
+      expect(isInProject(context, join(tree, 'a.ts'))).toBe(false);
+      expect(isInProject(context, join(context, 'b.ts'))).toBe(true);
+    }
+  });
+
   it('lets a tool work in a worktree, also as its base directory', async () => {
     const ctx = { directory: join(repo, 'sub'), abort: new AbortController().signal } as never;
     const run = async (args: Record<string, unknown>) =>
@@ -191,6 +215,13 @@ describe('project limit: a repository cannot widen it', () => {
     process.env.GIT_DIR = join(other, '.git');
     process.env.GIT_WORK_TREE = other;
     process.env.GIT_COMMON_DIR = join(other, '.git');
+    process.env.GIT_CEILING_DIRECTORIES = base;
+    const config = join(base, 'gitconfig');
+    writeFileSync(config, `[core]\n\tworktree = ${other}\n`);
+    process.env.GIT_CONFIG_GLOBAL = config;
+    process.env.GIT_CONFIG_COUNT = '1';
+    process.env.GIT_CONFIG_KEY_0 = 'core.worktree';
+    process.env.GIT_CONFIG_VALUE_0 = other;
     expectClosed(repo);
     expect(isInProject(repo, join(tree, 'a.ts'))).toBe(true);
   });

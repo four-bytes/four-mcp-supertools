@@ -38,8 +38,8 @@ export interface CodeActionClientLike {
     timeout?: number
   ): Promise<LspCodeAction[]>;
   resolveCodeAction?(action: LspCodeAction, timeout?: number): Promise<LspCodeAction | null>;
-  executeCommand?(command: string, args?: unknown[], timeout?: number): Promise<unknown>;
-  drainApplyEdits?(): LspWorkspaceEdit[];
+  /** Resolves with the edits the command pushed. */
+  executeCommand?(command: string, args?: unknown[], timeout?: number): Promise<LspWorkspaceEdit[]>;
 }
 
 export interface CodeActionRegistryLike {
@@ -246,7 +246,9 @@ async function applyEdits(
   root: string
 ): Promise<void> {
   for (const edit of edits) {
+    currentSignal()?.throwIfAborted();
     const result = await applyWorkspaceEdit(edit, { dryRun, root });
+    if (!result.applied) currentSignal()?.throwIfAborted();
     summary.totalEdits += result.totalEdits;
     mergeFiles(summary.files, result.files);
     if (result.preview) summary.preview.push(...result.preview);
@@ -364,10 +366,13 @@ async function executeLspCodeAction(
       }
     }
 
+    currentSignal()?.throwIfAborted();
+
     const dryRun = args.dryRun === true;
     const summary = emptySummary();
     let commandExecuted = false;
     let commandError: string | undefined;
+    let commandEdits: LspWorkspaceEdit[] = [];
 
     // Two atomic units: the action's own edit first, then edits a command pushes
     // through workspace/applyEdit. A failing command leaves the first edit applied.
@@ -380,19 +385,21 @@ async function executeLspCodeAction(
         commandError = 'LSP client cannot execute commands';
       } else {
         try {
-          await client.executeCommand(action.command.command, action.command.arguments);
+          commandEdits = await client.executeCommand(
+            action.command.command,
+            action.command.arguments
+          );
           commandExecuted = true;
         } catch (err) {
+          currentSignal()?.throwIfAborted();
           commandError = err instanceof Error ? err.message : String(err);
         }
       }
     }
 
-    // Commands edit through `workspace/applyEdit`; apply whatever arrived.
-    if (commandExecuted) {
-      const drained = client.drainApplyEdits?.() ?? [];
-      if (drained.length > 0) await applyEdits(summary, drained, false, configRoot);
-    }
+    // Commands edit through `workspace/applyEdit`; only a finished one has edits.
+    currentSignal()?.throwIfAborted();
+    if (commandEdits.length > 0) await applyEdits(summary, commandEdits, false, configRoot);
 
     logDebugEvent('lsp_code_action.apply', {
       filePath: args.filePath,
@@ -434,6 +441,8 @@ async function executeLspCodeAction(
         : {}),
     });
   } catch (err) {
+    // A stopped call rejects; it is not a result.
+    currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
       file: args.filePath,

@@ -850,6 +850,8 @@ async function executeLspRename(
     try {
       workspaceEdit = await client.rename(uri, located.line, located.character, args.newName);
     } catch (err) {
+      // A stopped call rejects; it is not a result.
+      currentSignal()?.throwIfAborted();
       return jsonResult({
         available: true,
         file: args.filePath,
@@ -868,7 +870,9 @@ async function executeLspRename(
     }
 
     const dryRun = args.preview === true || args.dry_run === true;
+    currentSignal()?.throwIfAborted();
     const applied = await applyWorkspaceEdit(workspaceEdit, { dryRun, root: configRoot });
+    if (!applied.applied) currentSignal()?.throwIfAborted();
 
     logDebugEvent('rename_symbol.lsp', {
       filePath: args.filePath,
@@ -895,6 +899,8 @@ async function executeLspRename(
       ...(applied.error ? { error: applied.error } : {}),
     });
   } catch (err) {
+    // A stopped call rejects; it is not a result.
+    currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
       file: args.filePath,
@@ -955,13 +961,22 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
         .describe('LSP path only: compute the edits without writing any file'),
     },
     execute: async (args, ctx) => {
-      // PHP keeps the existing tree-sitter implementation byte-for-byte.
+      // PHP keeps the existing tree-sitter implementation.
       if (fileExtension(args.filePath) === '.php') {
         if (modules && !modules.includes('php')) {
           return moduleRefusal('php', args.filePath);
         }
 
-        const result = await renameSymbol(args);
+        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args.filePath);
+        if (!filePath) {
+          return jsonResult({
+            available: false,
+            file: args.filePath,
+            hint: outsideProjectHint(args.filePath),
+          });
+        }
+
+        const result = await renameSymbol({ ...args, filePath });
         if (!result.success) {
           throw new Error(`rename_symbol failed: ${result.error}`);
         }

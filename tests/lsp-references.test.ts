@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { lspReferencesTool } from '../src/tools/lsp-references';
@@ -59,21 +59,23 @@ function handleMessage(msg) {
     // fire-and-forget
   } else if (msg.method === 'textDocument/references') {
     const pos = msg.params.position;
+    // Locations next to the requested file, so they belong to its project.
+    const dir = msg.params.textDocument.uri.replace(/\\/[^/]*$/, '');
 
     // Return references based on position
     let locations = [];
     if (pos.line === 0) {
       // Line 1: return multiple references across files
       locations = [
-        { uri: 'file://' + process.cwd() + '/src/foo.ts', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 10 } } },
-        { uri: 'file://' + process.cwd() + '/src/bar.ts', range: { start: { line: 5, character: 3 }, end: { line: 5, character: 13 } } },
-        { uri: 'file://' + process.cwd() + '/src/foo.ts', range: { start: { line: 10, character: 5 }, end: { line: 10, character: 15 } } },
-        { uri: 'file://' + process.cwd() + '/tests/foo.test.ts', range: { start: { line: 2, character: 2 }, end: { line: 2, character: 12 } } },
+        { uri: dir + '/src/foo.ts', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 10 } } },
+        { uri: dir + '/src/bar.ts', range: { start: { line: 5, character: 3 }, end: { line: 5, character: 13 } } },
+        { uri: dir + '/src/foo.ts', range: { start: { line: 10, character: 5 }, end: { line: 10, character: 15 } } },
+        { uri: dir + '/tests/foo.test.ts', range: { start: { line: 2, character: 2 }, end: { line: 2, character: 12 } } },
       ];
     } else if (pos.line === 1) {
       // Line 2: single reference
       locations = [
-        { uri: 'file://' + process.cwd() + '/src/bar.ts', range: { start: { line: 3, character: 0 }, end: { line: 3, character: 8 } } },
+        { uri: dir + '/src/bar.ts', range: { start: { line: 3, character: 0 }, end: { line: 3, character: 8 } } },
       ];
     } else {
       // No references at this position
@@ -123,8 +125,9 @@ function handleMessage(msg) {
     send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { referencesProvider: true } } });
   } else if (msg.method === 'textDocument/references') {
     // Return 75 references to test truncation
+    const dir = msg.params.textDocument.uri.replace(/\\/[^/]*$/, '');
     const locations = Array.from({ length: 75 }, (_, i) => ({
-      uri: 'file://' + process.cwd() + '/src/file' + i + '.ts',
+      uri: dir + '/src/file' + i + '.ts',
       range: { start: { line: i, character: 0 }, end: { line: i, character: 5 } },
     }));
     send({ jsonrpc: '2.0', id: msg.id, result: locations });
@@ -214,6 +217,25 @@ describe('lsp_references tool', () => {
     expect(result.count).toBeGreaterThan(0);
     expect(Array.isArray(result.references)).toBe(true);
     expect((result.references as unknown[]).length).toBe(Number(result.count));
+  });
+
+  it('counts but does not name references outside the project', async () => {
+    const inner = join(testDir, 'inner');
+    mkdirSync(inner);
+    const file = join(inner, 'sample.ts');
+    writeFileSync(file, 'const a = 1;\n', 'utf-8');
+    // The mock answers next to the requested file; a link moves that file's folder.
+    symlinkSync(file, join(testDir, 'link.ts'));
+
+    const result = parseResult(
+      await lspReferencesTool.execute(
+        { file_path: join(testDir, 'link.ts'), line: 1, character: 1, max_results: 50 },
+        mockCtx(inner)
+      )
+    );
+
+    expect(result.references).toEqual([]);
+    expect(result.hint).toContain('4 references outside the project');
   });
 
   it('returns available=false when no LSP server for file type', async () => {

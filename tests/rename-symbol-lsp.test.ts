@@ -131,6 +131,18 @@ describe('rename_symbol — PHP dispatch stays on tree-sitter', () => {
     expect(result as string).toContain('$title');
   });
 
+  it('refuses a .php file outside the project', async () => {
+    const filePath = resolve(import.meta.dir, 'fixtures', 'php', 'property.php');
+    const tool = createRenameSymbolTool({ modules: ['php'] });
+    const result = await execute(
+      tool,
+      { filePath, oldName: 'name', newName: 'title' },
+      mockCtx(makeDir('php-outside'))
+    );
+
+    expect(String(parse(result).hint)).toContain('outside the project');
+  });
+
   it('refuses .php when the php module is not active', async () => {
     const tool = createRenameSymbolTool({ modules: ['go'] });
     const result = parse(
