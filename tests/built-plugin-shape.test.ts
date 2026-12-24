@@ -47,10 +47,13 @@ afterAll(() => {
 });
 
 describe('built plugin', () => {
-  it('needs nothing from @opencode/plugin', () => {
-    for (const file of readdirSync(outdir).filter((name) => name.endsWith('.js'))) {
-      expect(readFileSync(join(outdir, file), 'utf8')).not.toMatch(
-        /(from\s*|import\s*\(?\s*|require\s*\(\s*)["']@opencode\/plugin/
+  // A bundler inlines what it can resolve, so the build cannot show this.
+  it('takes nothing but types from @opencode/plugin', () => {
+    expect(JSON.stringify(packageJson)).not.toContain('"@opencode/plugin":');
+    const sources = readdirSync(join(ROOT, 'src'), { recursive: true, encoding: 'utf8' });
+    for (const file of sources.filter((name) => name.endsWith('.ts'))) {
+      expect(readFileSync(join(ROOT, 'src', file), 'utf8')).not.toMatch(
+        /(^\s*import\s+(?!type\b)[^;]*?from\s*|import\s*\(\s*|require\s*\(\s*)["']@opencode\/plugin["'/]/m
       );
     }
   });

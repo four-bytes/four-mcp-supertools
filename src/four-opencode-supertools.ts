@@ -18,7 +18,7 @@ const disposeLspRegistry = async (): Promise<void> => {
 /**
  * Diagnostics sink for the V2 setup.
  *
- * V2 exposes no `client.app.log` endpoint (@opencode/plugin 2.4.3: `Context.app`
+ * V2 exposes no `client.app.log` endpoint (@opencode/plugin 2.6.7: `Context.app`
  * is `{ name, version, channel }`) and console output breaks the TUI, so the
  * JSONL debug log is the plugin's only non-console channel. Without a logger the
  * registry silently drops invalid options, unknown modules and a malformed

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { stripVTControlCharacters } from 'node:util';
+
 export interface AuditVerdict {
   readonly exitCode: 0 | 1 | 75;
   readonly message: string;
@@ -31,7 +33,11 @@ export function evaluateAudit(
   const report = parseReport(stdout);
   // A failing run without a single finding is an error, not a clean report.
   if (!report || exitCode === null || (exitCode !== 0 && report.length === 0)) {
-    const reason = stderr.trim().split('\n').pop() || `bun audit exit ${exitCode}`;
+    // Bun prints a coloured banner; only an error line says why.
+    const lines = stripVTControlCharacters(stderr).split('\n').map((line) => line.trim());
+    const reason =
+      lines.filter((line) => line && !line.startsWith('bun audit v')).pop() ||
+      `bun audit exit ${exitCode}`;
     return {
       exitCode: 75,
       message: `audit SKIPPED: no report from the registry, dependencies NOT checked (${reason})`,

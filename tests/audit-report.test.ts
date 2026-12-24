@@ -26,6 +26,8 @@ describe('evaluateAudit', () => {
     expect(offline.exitCode).toBe(75);
     expect(offline.message).toContain('SKIPPED');
     expect(offline.message).toContain('ConnectionRefused');
+    const banner = '\u001b[1mbun audit \u001b[0m\u001b[2mv1.3.14\u001b[0m\n';
+    expect(evaluateAudit(1, '', banner).message).toContain('(bun audit exit 1)');
     expect(evaluateAudit(null, '{}', '').exitCode).toBe(75);
     expect(evaluateAudit(1, '{}', '').exitCode).toBe(75);
     expect(evaluateAudit(0, '<html>', '').exitCode).toBe(75);
