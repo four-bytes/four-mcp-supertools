@@ -411,12 +411,12 @@ export class LspClient {
     return this.documents.get(uri)?.version ?? 0;
   }
 
-  /** Pushed diagnostics for the current version, null while there are none. */
   /** What was held back for the current text: it may be the only answer the server gives. */
   heldDiagnostics(uri: string): Diagnostic[] {
     return this.held.get(uri) ?? [];
   }
 
+  /** Pushed diagnostics for the current version, null while there are none. */
   currentDiagnostics(uri: string): Diagnostic[] | null {
     if (this.diagnosticsVersion.get(uri) !== this.documentVersion(uri)) return null;
     return this.getDiagnostics(uri);
@@ -1113,7 +1113,6 @@ export class LspClient {
             if (left > 0) this.overdue.set(p.uri, left);
             else this.overdue.delete(p.uri);
             this.held.set(p.uri, normalizeDiagnostics(p.diagnostics));
-            this.heard.add(p.uri);
             break;
           }
           if (typeof p.version === 'number') this.overdue.delete(p.uri);

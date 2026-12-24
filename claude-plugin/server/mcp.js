@@ -24528,7 +24528,6 @@ ${json2}`;
             else
               this.overdue.delete(p.uri);
             this.held.set(p.uri, normalizeDiagnostics(p.diagnostics));
-            this.heard.add(p.uri);
             break;
           }
           if (typeof p.version === "number")

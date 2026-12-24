@@ -92,10 +92,13 @@ async function answer(
     if (hasPull(client) && !pulling && now() >= nextPull) {
       pulling = true;
       nextPull = now() + PULL_EVERY_MS;
-      void client.documentDiagnostic(uri, deadline - now()).then((result) => {
-        pulling = false;
-        if (result && client.documentVersion(uri) === version) pulled = result;
-      });
+      client.documentDiagnostic(uri, deadline - now()).then(
+        (result) => {
+          pulling = false;
+          if (result && client.documentVersion(uri) === version) pulled = result;
+        },
+        () => {} // no pull, then only pushes count
+      );
     }
     // A newer write took the document over: this one can no longer be answered.
     if (client.documentVersion(uri) !== version) {

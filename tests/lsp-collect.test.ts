@@ -255,6 +255,19 @@ describe('collectDiagnostics', () => {
     expect([only.files[0].state, messages(only.files[0])]).toEqual(['timeout', ['broken']]);
   });
 
+  it("counts a text whose predecessor's answer was only held", async () => {
+    const client = server();
+    const uri = 'file:///work/three';
+    await client.openDocument(uri, 'PLAIN SLOW', 'x');
+    await client.openDocument(uri, 'PLAIN AFTER', 'x');
+    await Bun.sleep(650); // the first answer is in and held, the second still on its way
+    const { files } = await collectDiagnostics([doc(client, 'three', 'PLAIN BROKEN AFTER')], {
+      timeoutMs: 600,
+      settleMs: 100,
+    });
+    expect(files[0].state).toBe('timeout');
+  });
+
   it('waits for an answer to stand, for servers that report in passes', async () => {
     const { files } = await collectDiagnostics([doc(server(), 'v', 'TWOPASS')], {
       timeoutMs: 1500,
