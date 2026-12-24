@@ -21,6 +21,8 @@ import type {
   LspRange,
   LspWorkspaceEdit,
 } from '../lib/lsp-client';
+import { currentSignal, withAbort } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { getLspRegistry } from '../lib/lsp-registry';
 import { applyWorkspaceEdit } from '../lib/workspace-edit';
 import type { FileChangeSummary, WorkspaceEditPreview } from '../lib/workspace-edit';
@@ -240,10 +242,11 @@ function mergeFiles(target: FileChangeSummary[], incoming: FileChangeSummary[]):
 async function applyEdits(
   summary: AppliedSummary,
   edits: LspWorkspaceEdit[],
-  dryRun: boolean
+  dryRun: boolean,
+  root: string
 ): Promise<void> {
   for (const edit of edits) {
-    const result = await applyWorkspaceEdit(edit, { dryRun });
+    const result = await applyWorkspaceEdit(edit, { dryRun, root });
     summary.totalEdits += result.totalEdits;
     mergeFiles(summary.files, result.files);
     if (result.preview) summary.preview.push(...result.preview);
@@ -260,9 +263,18 @@ async function executeLspCodeAction(
 ): Promise<ToolResult> {
   const configRoot = directory ?? process.cwd();
 
+  const absPath = resolveInProject(configRoot, args.filePath);
+  if (!absPath) {
+    return jsonResult({
+      available: false,
+      file: args.filePath,
+      hint: outsideProjectHint(args.filePath),
+    });
+  }
+
   let source: string;
   try {
-    source = await readFilePromise(args.filePath, 'utf-8');
+    source = await readFilePromise(absPath, 'utf-8');
   } catch {
     return jsonResult({
       available: false,
@@ -276,9 +288,9 @@ async function executeLspCodeAction(
     return jsonResult({ available: false, file: args.filePath, hint: range.error });
   }
 
-  const resolved = registry.resolveServer(args.filePath, { configRoot });
+  const resolved = registry.resolveServer(absPath, { configRoot });
   if (!resolved) {
-    const config = registry.findConfig(args.filePath, configRoot);
+    const config = registry.findConfig(absPath, configRoot);
     if (!config) {
       return jsonResult({
         available: false,
@@ -296,12 +308,14 @@ async function executeLspCodeAction(
     });
   }
 
-  const uri = pathToFileURL(args.filePath).href;
+  const uri = pathToFileURL(absPath).href;
   const { client, languageId } = resolved;
 
   try {
     await client.openDocument(uri, source, languageId);
     const actions = await client.codeAction(uri, range, { diagnostics: [] });
+    // The client reports an aborted request as "no actions".
+    currentSignal()?.throwIfAborted();
 
     if (args.mode !== 'apply') {
       return textResult(describeActions(actions, args.filePath, range));
@@ -358,7 +372,7 @@ async function executeLspCodeAction(
     // Two atomic units: the action's own edit first, then edits a command pushes
     // through workspace/applyEdit. A failing command leaves the first edit applied.
     if (action.edit) {
-      await applyEdits(summary, [action.edit], dryRun);
+      await applyEdits(summary, [action.edit], dryRun, configRoot);
     }
 
     if (action.command && !dryRun) {
@@ -377,7 +391,7 @@ async function executeLspCodeAction(
     // Commands edit through `workspace/applyEdit`; apply whatever arrived.
     if (commandExecuted) {
       const drained = client.drainApplyEdits?.() ?? [];
-      if (drained.length > 0) await applyEdits(summary, drained, false);
+      if (drained.length > 0) await applyEdits(summary, drained, false, configRoot);
     }
 
     logDebugEvent('lsp_code_action.apply', {
@@ -467,7 +481,7 @@ export function createLspCodeActionTool(context: CodeActionToolContext = {}): To
     },
     execute: async (args, ctx) => {
       const registry = context.registry ?? getLspRegistry();
-      return executeLspCodeAction(args, ctx.directory, registry);
+      return withAbort(ctx.abort, () => executeLspCodeAction(args, ctx.directory, registry));
     },
   });
 }

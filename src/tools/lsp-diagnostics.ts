@@ -3,9 +3,11 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { readdirSync, type Dirent } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RegistryLogger } from '../lib/modules/registry';
+import { abortable, stoppable } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import type { Diagnostic, LspClient, WorkspaceDiagnosticReport } from '../lib/lsp-client';
 import { getLspRegistry, type LspRegistry, type ServerConfig } from '../lib/lsp-registry.js';
 
@@ -122,10 +124,6 @@ function toRelativePath(uriOrPath: string, baseDir: string): string {
   return './' + rel;
 }
 
-function resolveTargetPath(input: string, baseDir: string): string {
-  return isAbsolute(input) ? input : resolve(baseDir, input);
-}
-
 function capabilityRecord(client: LspClient): Record<string, unknown> | null {
   const caps = client.capabilities;
   if (!caps || typeof caps !== 'object') return null;
@@ -226,7 +224,7 @@ function collectWorkspaceReports(client: LspClient, baseDir: string): RawEntry[]
 export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = {}) {
   const { logger } = options;
 
-  return tool({
+  const definition = tool({
     description:
       'Get diagnostics (errors/warnings/information/hints) for a file or the workspace from the running language server (rust-analyzer, tsserver, gopls, …). Returns compact entries: path:line:col severity code message. Filterable by minimum severity, capped by max_results, with counts per severity.',
 
@@ -266,7 +264,11 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
     },
 
     async execute(args, ctx) {
-      const baseDir = (args.directory as string | undefined) ?? ctx.directory ?? process.cwd();
+      const root = ctx.directory ?? process.cwd();
+      const requestedDir = (args.directory as string | undefined) ?? root;
+      const insideBase = resolveInProject(root, requestedDir);
+      // Use the checked form everywhere; the fallback only serves the refusal below.
+      const baseDir = insideBase ?? root;
       const workspace = args.workspace === true;
       const scope: 'file' | 'workspace' = workspace ? 'workspace' : 'file';
       const severityFilter = parseSeverityFilter(args.severity);
@@ -278,7 +280,13 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         return emptyOutput(scope, baseDir, 'file_path is required unless workspace is true.');
       }
 
-      const fileFilter = fileInput ? resolveTargetPath(fileInput, baseDir) : null;
+      if (!insideBase) {
+        return emptyOutput(scope, requestedDir, outsideProjectHint(requestedDir));
+      }
+      const fileFilter = fileInput ? resolveInProject(root, fileInput, baseDir) : null;
+      if (fileInput && !fileFilter) {
+        return emptyOutput(scope, fileInput, outsideProjectHint(fileInput));
+      }
       const registry = getLspRegistry();
 
       // ── Resolve the server ────────────────────────────────────
@@ -330,6 +338,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         if (supportsWorkspacePull(client)) {
           reports = await client.workspaceDiagnostics(timeoutMs);
         }
+        ctx.abort?.throwIfAborted();
         if (reports) {
           entries = reports.flatMap((report) =>
             report.diagnostics.map((diagnostic) => ({ file: uriToPath(report.uri), diagnostic }))
@@ -370,7 +379,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         const pullAdvertised = hasPullDiagnostics(client);
         let pulled: Diagnostic[] = [];
         const pullDeadline = Date.now() + timeoutMs;
-        while (pullAdvertised && Date.now() < pullDeadline) {
+        while (pullAdvertised && !ctx.abort?.aborted && Date.now() < pullDeadline) {
           if (pushed.value !== null && pushed.value.length > 0) break;
           const result = await client.documentDiagnostic(
             uri,
@@ -383,14 +392,15 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
           await Bun.sleep(Math.min(PULL_RETRY_MS, Math.max(0, pullDeadline - Date.now())));
         }
 
+        ctx.abort?.throwIfAborted();
         if (!pushed.value || pushed.value.length === 0) {
           if (pulled.length > 0) {
             // A short grace lets richer pushed results win without stalling.
-            await Promise.race([pushWait, Bun.sleep(PUSH_AFTER_PULL_MS)]);
+            await abortable(Promise.race([pushWait, Bun.sleep(PUSH_AFTER_PULL_MS)]), ctx.abort);
           } else {
             // Nothing pulled: the push notification is the remaining source
             // (and the only one for push-only servers). Honors timeout_ms.
-            await pushWait;
+            await abortable(pushWait, ctx.abort);
           }
         }
 
@@ -509,4 +519,5 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       };
     },
   });
+  return stoppable(definition);
 }

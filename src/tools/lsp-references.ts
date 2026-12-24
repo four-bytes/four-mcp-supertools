@@ -3,6 +3,8 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
+import { stoppable } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getLspRegistry } from '../lib/lsp-registry.js';
@@ -34,7 +36,7 @@ function toRelativePath(uri: string, baseDir: string): string {
   return './' + rel;
 }
 
-export const lspReferencesTool = tool({
+const lspReferencesDefinition = tool({
   description:
     'Find all references to a symbol at a position via LSP. Saves ~90% tokens vs grep + manual tracing.',
 
@@ -69,12 +71,34 @@ export const lspReferencesTool = tool({
 
     logDebugEvent('lsp_references.start', { file_path, line, character, lspLine, lspChar });
 
-    const baseDir = (args.directory as string | undefined) ?? ctx.directory ?? process.cwd();
+    const root = ctx.directory ?? process.cwd();
+    const requestedDir = (args.directory as string | undefined) ?? root;
+    const insideBase = resolveInProject(root, requestedDir);
+    // Use the checked form everywhere; the fallback only serves the refusal below.
+    const baseDir = insideBase ?? root;
+    const absPath = insideBase && resolveInProject(root, file_path, baseDir);
+    if (!absPath) {
+      const refused = insideBase ? file_path : requestedDir;
+      return {
+        title: 'LSP References — Outside Project',
+        output: JSON.stringify({
+          available: false,
+          file: file_path,
+          position: { line, character },
+          count: 0,
+          references: [],
+          truncated: false,
+          hint: outsideProjectHint(refused),
+        } satisfies LspReferencesOutput),
+        metadata: { file_path, line, character, available: false },
+      };
+    }
+
     const registry = getLspRegistry();
-    const resolved = registry.resolveServer(file_path, { configRoot: baseDir });
+    const resolved = registry.resolveServer(absPath, { configRoot: baseDir });
 
     if (!resolved) {
-      const config = registry.findConfig(file_path, baseDir);
+      const config = registry.findConfig(absPath, baseDir);
       if (!config) {
         return {
           title: 'LSP References — No Server Configured',
@@ -107,12 +131,12 @@ export const lspReferencesTool = tool({
     }
 
     const { client, languageId } = resolved;
-    const uri = pathToFileURL(file_path).href;
+    const uri = pathToFileURL(absPath).href;
 
     // Read file content
     let fileText: string;
     try {
-      fileText = await Bun.file(file_path).text();
+      fileText = await Bun.file(absPath).text();
     } catch {
       return {
         title: 'LSP References — File Read Error',
@@ -134,6 +158,7 @@ export const lspReferencesTool = tool({
 
     // Get all references
     const rawReferences = await client.references(uri, lspLine, lspChar);
+    ctx.abort?.throwIfAborted();
 
     const truncated = rawReferences.length > validatedMax;
     const limited = rawReferences.slice(0, validatedMax);
@@ -179,3 +204,5 @@ export const lspReferencesTool = tool({
     };
   },
 });
+
+export const lspReferencesTool = stoppable(lspReferencesDefinition);

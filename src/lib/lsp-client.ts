@@ -7,6 +7,7 @@
  */
 
 import { logDebugEvent } from './debug-logger';
+import { abortable, currentSignal } from './lsp-abort';
 
 // ────────────────────────────────────────────────────────────────
 // Types
@@ -257,7 +258,8 @@ export class LspClient {
 
   /** Await this before sending requests to guarantee the LSP handshake is done. */
   private async _ensureInitialized(): Promise<void> {
-    if (this._initPromise) await this._initPromise;
+    // The handshake is shared: an aborted caller stops waiting, it goes on.
+    if (this._initPromise) await abortable(this._initPromise, currentSignal());
   }
 
   /** Public handshake barrier — capabilities are populated once this resolves. */
@@ -756,7 +758,12 @@ export class LspClient {
    * Send a JSON-RPC 2.0 request and wait for the matching response.
    */
   private request<T>(method: string, params: unknown, timeout: number): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
+    const shared = method === 'initialize' || method === 'shutdown';
+    const signal = shared ? undefined : currentSignal();
+    if (signal?.aborted) return Promise.reject(signal.reason as Error);
+
+    let cancel = (): void => {};
+    const response = new Promise<T>((resolve, reject) => {
       if (!this.proc || this.proc.killed) {
         reject(new Error('LSP server not running'));
         return;
@@ -785,7 +792,14 @@ export class LspClient {
         const msg = err instanceof Error ? err.message : String(err);
         reject(new Error(`Failed to send request: ${msg}`));
       }
+
+      cancel = () => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        this.notify('$/cancelRequest', { id });
+      };
     });
+    return abortable(response, signal, () => cancel());
   }
 
   /**

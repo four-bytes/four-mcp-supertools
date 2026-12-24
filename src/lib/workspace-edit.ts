@@ -10,6 +10,7 @@
 import { readFile as readFilePromise, writeFile as writeFilePromise } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { LspTextEdit, LspWorkspaceEdit } from './lsp-client';
+import { isInProject, outsideProjectHint } from './project-boundary';
 
 export interface FileChangeSummary {
   path: string;
@@ -40,6 +41,8 @@ export interface ApplyWorkspaceEditResult {
 }
 
 export interface ApplyWorkspaceEditOptions {
+  /** Project root; an edit naming any file outside it is refused as a whole. */
+  root: string;
   dryRun?: boolean;
   previewLimit?: number;
   writeFile?: (path: string, content: string) => Promise<void>;
@@ -230,7 +233,7 @@ function truncate(text: string, limit = 120): string {
 
 export async function applyWorkspaceEdit(
   edit: LspWorkspaceEdit,
-  opts: ApplyWorkspaceEditOptions = {}
+  opts: ApplyWorkspaceEditOptions
 ): Promise<ApplyWorkspaceEditResult> {
   const previewLimit = opts.previewLimit ?? DEFAULT_PREVIEW_LIMIT;
   const writeFile =
@@ -239,6 +242,10 @@ export async function applyWorkspaceEdit(
   let normalized: Map<string, LspTextEdit[]>;
   try {
     normalized = normalizeWorkspaceEdit(edit);
+    // Server-named paths are checked before any of them is read.
+    for (const path of normalized.keys()) {
+      if (!isInProject(opts.root, path)) throw new Error(outsideProjectHint(path));
+    }
   } catch (err) {
     return {
       applied: false,

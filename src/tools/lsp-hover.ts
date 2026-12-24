@@ -4,6 +4,8 @@
 import { tool } from '@opencode-ai/plugin';
 import { pathToFileURL } from 'node:url';
 import { logDebugEvent } from '../lib/debug-logger';
+import { stoppable } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 
 const MAX_DOC_LENGTH = 2000;
@@ -64,7 +66,7 @@ interface LspHoverOutput {
   suggestion?: string;
 }
 
-export const lspHoverTool = tool({
+const lspHoverDefinition = tool({
   description:
     'Get type information and documentation for a symbol at a position via LSP. Saves ~95% tokens vs reading source files.',
 
@@ -90,11 +92,25 @@ export const lspHoverTool = tool({
     logDebugEvent('lsp_hover.start', { file_path, line, character, lspLine, lspChar });
 
     const configRoot = _ctx.directory ?? process.cwd();
+    const absPath = resolveInProject(configRoot, file_path);
+    if (!absPath) {
+      return {
+        title: 'LSP Hover',
+        output: JSON.stringify({
+          available: false,
+          file: file_path,
+          position: { line, character },
+          hint: outsideProjectHint(file_path),
+        } satisfies LspHoverOutput),
+        metadata: {},
+      };
+    }
+
     const registry = getLspRegistry();
-    const resolved = registry.resolveServer(file_path, { configRoot });
+    const resolved = registry.resolveServer(absPath, { configRoot });
 
     if (!resolved) {
-      const config = registry.findConfig(file_path, configRoot);
+      const config = registry.findConfig(absPath, configRoot);
       if (!config) {
         return {
           title: 'LSP Hover',
@@ -122,12 +138,12 @@ export const lspHoverTool = tool({
     }
 
     const { client, languageId } = resolved;
-    const uri = pathToFileURL(file_path).href;
+    const uri = pathToFileURL(absPath).href;
 
     // Read file content
     let fileText: string;
     try {
-      fileText = await Bun.file(file_path).text();
+      fileText = await Bun.file(absPath).text();
     } catch {
       return {
         title: 'LSP Hover',
@@ -146,6 +162,7 @@ export const lspHoverTool = tool({
 
     // Request hover info
     const hoverResult = await client.hover(uri, lspLine, lspChar);
+    _ctx.abort?.throwIfAborted();
 
     if (!hoverResult || !hoverResult.contents || hoverResult.contents.trim().length === 0) {
       return {
@@ -183,3 +200,5 @@ export const lspHoverTool = tool({
     };
   },
 });
+
+export const lspHoverTool = stoppable(lspHoverDefinition);

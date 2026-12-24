@@ -3,6 +3,8 @@
 
 import { readFile as readFilePromise } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { currentSignal, withAbort } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { tool } from '@opencode-ai/plugin';
 import type { ToolDefinition, ToolResult } from '@opencode-ai/plugin';
 import type { Node, Tree } from 'web-tree-sitter';
@@ -778,9 +780,18 @@ async function executeLspRename(
 ): Promise<ToolResult> {
   const configRoot = directory ?? process.cwd();
 
+  const absPath = resolveInProject(configRoot, args.filePath);
+  if (!absPath) {
+    return jsonResult({
+      available: false,
+      file: args.filePath,
+      hint: outsideProjectHint(args.filePath),
+    });
+  }
+
   let source: string;
   try {
-    source = await readFilePromise(args.filePath, 'utf-8');
+    source = await readFilePromise(absPath, 'utf-8');
   } catch {
     return jsonResult({
       available: false,
@@ -794,9 +805,9 @@ async function executeLspRename(
     return jsonResult({ available: false, file: args.filePath, hint: located.error });
   }
 
-  const resolved = registry.resolveServer(args.filePath, { configRoot });
+  const resolved = registry.resolveServer(absPath, { configRoot });
   if (!resolved) {
-    const config = registry.findConfig(args.filePath, configRoot);
+    const config = registry.findConfig(absPath, configRoot);
     if (!config) {
       return jsonResult({
         available: false,
@@ -812,7 +823,7 @@ async function executeLspRename(
     });
   }
 
-  const uri = pathToFileURL(args.filePath).href;
+  const uri = pathToFileURL(absPath).href;
   const position = { line: located.line + 1, character: located.character + 1 };
 
   try {
@@ -820,6 +831,8 @@ async function executeLspRename(
     await client.openDocument(uri, source, languageId);
 
     const prepared = await client.prepareRename(uri, located.line, located.character);
+    // The client reports an aborted request as "no result".
+    currentSignal()?.throwIfAborted();
     if (!prepared) {
       return jsonResult({
         available: false,
@@ -855,7 +868,7 @@ async function executeLspRename(
     }
 
     const dryRun = args.preview === true || args.dry_run === true;
-    const applied = await applyWorkspaceEdit(workspaceEdit, { dryRun });
+    const applied = await applyWorkspaceEdit(workspaceEdit, { dryRun, root: configRoot });
 
     logDebugEvent('rename_symbol.lsp', {
       filePath: args.filePath,
@@ -981,7 +994,7 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
       }
 
       const registry = context.registry ?? getLspRegistry();
-      return executeLspRename(args, ctx.directory, registry);
+      return withAbort(ctx.abort, () => executeLspRename(args, ctx.directory, registry));
     },
   });
 }

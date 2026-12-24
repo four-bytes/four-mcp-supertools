@@ -66,7 +66,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(true);
     expect(result.totalEdits).toBe(2);
@@ -85,7 +85,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(true);
     expect(result.totalEdits).toBe(2);
@@ -105,7 +105,7 @@ describe('workspace-edit', () => {
       ],
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(true);
     expect(readFileSync(path, 'utf-8')).toBe('hello there\n');
@@ -119,7 +119,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(true);
     expect(readFileSync(path, 'utf-8')).toBe('😀New\n');
@@ -134,7 +134,7 @@ describe('workspace-edit', () => {
 
     const result = await applyWorkspaceEdit(
       { changes: { [uri(path)]: [textEdit(0, 0, 0, 3, 'bar')] } },
-      { dryRun: true, writeFile }
+      { dryRun: true, writeFile, root: dir }
     );
 
     expect(result.applied).toBe(false);
@@ -154,7 +154,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(false);
     expect(result.rolledBack).toBe(true);
@@ -166,12 +166,15 @@ describe('workspace-edit', () => {
     const existing = write('exists.txt', 'keep\n');
     const missing = join(dir, 'missing.txt');
 
-    const result = await applyWorkspaceEdit({
-      changes: {
-        [uri(existing)]: [textEdit(0, 0, 0, 4, 'EDIT')],
-        [uri(missing)]: [textEdit(0, 0, 0, 1, 'X')],
+    const result = await applyWorkspaceEdit(
+      {
+        changes: {
+          [uri(existing)]: [textEdit(0, 0, 0, 4, 'EDIT')],
+          [uri(missing)]: [textEdit(0, 0, 0, 1, 'X')],
+        },
       },
-    });
+      { root: dir }
+    );
 
     expect(result.applied).toBe(false);
     expect(result.rolledBack).toBe(true);
@@ -201,7 +204,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit, { writeFile });
+    const result = await applyWorkspaceEdit(edit, { writeFile, root: dir });
 
     expect(result.applied).toBe(false);
     expect(result.rolledBack).toBe(true);
@@ -234,7 +237,7 @@ describe('workspace-edit', () => {
           [uri(second)]: [textEdit(0, 0, 0, 3, 'YYY')],
         },
       },
-      { writeFile }
+      { writeFile, root: dir }
     );
 
     expect(result.applied).toBe(false);
@@ -251,7 +254,7 @@ describe('workspace-edit', () => {
       },
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(true);
     expect(result.files[0].added).toBe(1);
@@ -264,7 +267,7 @@ describe('workspace-edit', () => {
     };
 
     expect(() => normalizeWorkspaceEdit(edit)).toThrow(/file:/);
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
     expect(result.applied).toBe(false);
     expect(result.error).toContain('file:');
   });
@@ -274,7 +277,7 @@ describe('workspace-edit', () => {
       documentChanges: [{ kind: 'create', uri: uri(join(dir, 'new.txt')) }],
     };
 
-    const result = await applyWorkspaceEdit(edit);
+    const result = await applyWorkspaceEdit(edit, { root: dir });
 
     expect(result.applied).toBe(false);
     expect(result.error).toContain('create');
@@ -282,7 +285,7 @@ describe('workspace-edit', () => {
   });
 
   it('returns an error for an edit without changes', async () => {
-    const result = await applyWorkspaceEdit({});
+    const result = await applyWorkspaceEdit({}, { root: dir });
     expect(result.applied).toBe(false);
     expect(result.error).toContain('no changes');
   });
@@ -297,7 +300,7 @@ describe('workspace-edit', () => {
 
     const result = await applyWorkspaceEdit(
       { changes: { [uri(path)]: [textEdit(0, 0, 0, 3, 'two')] } },
-      { writeFile }
+      { writeFile, root: dir }
     );
 
     expect(result.applied).toBe(true);

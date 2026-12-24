@@ -4,6 +4,8 @@
 import { tool } from '@opencode-ai/plugin';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { stoppable } from '../lib/lsp-abort';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { logDebugEvent } from '../lib/debug-logger';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 
@@ -346,7 +348,7 @@ async function buildOutlineFile(
   baseDir: string,
   maxDepth: number
 ): Promise<OutlineFile> {
-  const absPath = isAbsolute(rawPath) ? rawPath : resolve(baseDir, rawPath);
+  const absPath = resolve(baseDir, rawPath);
   const displayPath = toDisplayPath(rawPath, absPath, baseDir);
 
   let text: string;
@@ -368,7 +370,7 @@ async function buildOutlineFile(
   return { path: displayPath, lineCount, symbols, regexFallback };
 }
 
-export const fileOutlineTool = tool({
+const fileOutlineDefinition = tool({
   description:
     'Get a structure-only outline of a file (symbols + line numbers) via LSP, with regex fallback for unsupported files. Never returns file contents. Saves ~95% tokens vs reading source.',
 
@@ -393,7 +395,10 @@ export const fileOutlineTool = tool({
 
   async execute(args, ctx) {
     const maxDepth = normalizeDepth(args.max_depth);
-    const baseDir = (args.directory as string | undefined) ?? ctx.directory;
+    const root = ctx.directory ?? process.cwd();
+    const requestedDir = (args.directory as string | undefined) ?? root;
+    const insideBase = resolveInProject(root, requestedDir);
+    const baseDir = insideBase ?? root;
 
     logDebugEvent('file_outline.start', {
       path: args.path,
@@ -411,9 +416,21 @@ export const fileOutlineTool = tool({
         };
       }
 
+      const refused = insideBase
+        ? targets.find((target) => !resolveInProject(root, target, baseDir))
+        : requestedDir;
+      if (refused !== undefined) {
+        return {
+          title: 'File Outline',
+          output: `Error: ${outsideProjectHint(refused)}`,
+          metadata: {},
+        };
+      }
+
       const files: OutlineFile[] = [];
       for (const target of targets) {
         files.push(await buildOutlineFile(target, baseDir, maxDepth));
+        ctx.abort?.throwIfAborted();
       }
 
       const output = formatOutline(files, MAX_OUTLINE_LINES);
@@ -440,3 +457,5 @@ export const fileOutlineTool = tool({
     }
   },
 });
+
+export const fileOutlineTool = stoppable(fileOutlineDefinition);
