@@ -216,6 +216,20 @@ export class LspClient {
   private shutdownRequested = false;
   private _initPromise: Promise<unknown> | null = null;
   openDocuments = new Set<string>();
+  /** What the server was last given, per URI. */
+  private documents = new Map<string, { version: number; text: string }>();
+  /** The document version the cached diagnostics belong to. */
+  private diagnosticsVersion = new Map<string, number>();
+  /** Versions keep counting after a close, so an old answer never looks new. */
+  private lastVersion = new Map<string, number>();
+  private closed = new Set<string>();
+  /** Whether anything was published since the text was last sent. */
+  private heard = new Set<string>();
+  /** Answers without a version that may still belong to an earlier text. */
+  private overdue = new Map<string, number>();
+  /** A publish held back as possibly old: shown when nothing else comes, never as checked. */
+  private held = new Map<string, Diagnostic[]>();
+  private progress = new Set<number | string>();
 
   /** Spawn the LSP server process. */
   spawn(serverCommand: string[], opts?: { env?: Record<string, string>; rootUri?: string }): void {
@@ -287,6 +301,7 @@ export class LspClient {
       processId: process.pid,
       rootUri,
       capabilities: {
+        window: { workDoneProgress: true },
         workspace: {
           applyEdit: true,
           workspaceEdit: { documentChanges: true },
@@ -295,7 +310,7 @@ export class LspClient {
           hover: { contentFormat: ['markdown', 'plaintext'] },
           references: {},
           documentSymbol: {},
-          publishDiagnostics: {},
+          publishDiagnostics: { versionSupport: true },
           codeAction: {
             codeActionLiteralSupport: {
               codeActionKind: {
@@ -344,21 +359,77 @@ export class LspClient {
     logDebugEvent('lsp.initialized', {});
   }
 
-  /** Send textDocument/didOpen notification. */
-  async openDocument(uri: string, text: string, languageId: string): Promise<void> {
-    if (this.openDocuments.has(uri)) return;
+  /**
+   * Give the server the current text of a document: didOpen the first time,
+   * didChange with the next version when the text differs. Returns the version
+   * that answers have to belong to.
+   */
+  async openDocument(uri: string, text: string, languageId: string): Promise<number> {
     // Ensure LSP handshake is complete before sending didOpen
     await this._ensureInitialized();
-    this.openDocuments.add(uri);
-    this.notify('textDocument/didOpen', {
-      textDocument: {
-        uri,
-        languageId,
-        version: 1,
-        text,
-      },
-    });
-    logDebugEvent('lsp.didOpen', { uri, languageId });
+    const known = this.documents.get(uri);
+    if (known?.text === text) return known.version;
+    const version = (this.lastVersion.get(uri) ?? 0) + 1;
+    // Nothing heard about the text before: its answer may still be on the way.
+    // Nor after a close, which many servers answer with an empty list.
+    // Counted: several texts sent in a row may each still be answered.
+    if (version > 1 && (this.closed.has(uri) || !this.heard.has(uri)))
+      this.overdue.set(uri, (this.overdue.get(uri) ?? 0) + 1);
+    this.held.delete(uri);
+    this.heard.delete(uri);
+    this.closed.delete(uri);
+    this.lastVersion.set(uri, version);
+    this.documents.set(uri, { version, text });
+    this.diagnosticsVersion.delete(uri);
+    if (known) {
+      this.notify('textDocument/didChange', {
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
+    } else {
+      this.openDocuments.add(uri);
+      this.notify('textDocument/didOpen', {
+        textDocument: { uri, languageId, version, text },
+      });
+    }
+    logDebugEvent(known ? 'lsp.didChange' : 'lsp.didOpen', { uri, languageId, version });
+    return version;
+  }
+
+  /** Forget a document that was deleted or moved. */
+  closeDocument(uri: string): void {
+    if (!this.documents.delete(uri)) return;
+    this.openDocuments.delete(uri);
+    this.closed.add(uri);
+    this.diagnosticsCache.delete(uri);
+    this.diagnosticsVersion.delete(uri);
+    this.notify('textDocument/didClose', { textDocument: { uri } });
+  }
+
+  /** The version last handed to the server, 0 when the document is not open. */
+  documentVersion(uri: string): number {
+    return this.documents.get(uri)?.version ?? 0;
+  }
+
+  /** What was held back for the current text: it may be the only answer the server gives. */
+  heldDiagnostics(uri: string): Diagnostic[] {
+    return this.held.get(uri) ?? [];
+  }
+
+  /** Pushed diagnostics for the current version, null while there are none. */
+  currentDiagnostics(uri: string): Diagnostic[] | null {
+    if (this.diagnosticsVersion.get(uri) !== this.documentVersion(uri)) return null;
+    return this.getDiagnostics(uri);
+  }
+
+  /** URIs the server has published diagnostics for. */
+  diagnosedUris(): string[] {
+    return [...this.diagnosticsCache.keys()];
+  }
+
+  /** True while the server reports work in progress, such as indexing. */
+  get busy(): boolean {
+    return this.progress.size > 0;
   }
 
   // ── LSP API Methods ────────────────────────────────────────
@@ -606,7 +677,7 @@ export class LspClient {
    */
   waitForDiagnostics(uri: string, timeout = 10000, since = 0): Promise<Diagnostic[]> {
     if (!this.proc || this.getDiagnosticsRevision(uri) > since) {
-      return Promise.resolve(this.getDiagnostics(uri));
+      return Promise.resolve(this.currentDiagnostics(uri) ?? this.heldDiagnostics(uri));
     }
 
     return new Promise<Diagnostic[]>((resolvePromise) => {
@@ -622,7 +693,8 @@ export class LspClient {
           waiters.delete(finish);
           if (waiters.size === 0) this.diagnosticsWaiters.delete(uri);
         }
-        resolvePromise(this.getDiagnostics(uri));
+        // Never what was said about an earlier text.
+        resolvePromise(this.currentDiagnostics(uri) ?? this.heldDiagnostics(uri));
       };
 
       timer = setTimeout(finish, timeout);
@@ -980,6 +1052,11 @@ export class LspClient {
         return;
       }
 
+      if (message.method === 'window/workDoneProgress/create') {
+        this.sendMessage({ jsonrpc: '2.0', id: message.id, result: null });
+        return;
+      }
+
       if (this.proc) {
         const errorResponse: JsonRpcMessage = {
           jsonrpc: '2.0',
@@ -1006,9 +1083,17 @@ export class LspClient {
    */
   private handleNotification(method: string, params: unknown): void {
     switch (method) {
+      case '$/progress': {
+        const p = params as { token?: number | string; value?: { kind?: string } };
+        if (p?.token === undefined) break;
+        if (p.value?.kind === 'begin') this.progress.add(p.token);
+        if (p.value?.kind === 'end') this.progress.delete(p.token);
+        break;
+      }
       case 'textDocument/publishDiagnostics': {
         const p = params as {
           uri: string;
+          version?: number;
           diagnostics: Array<{
             range: LspRange;
             severity?: 1 | 2 | 3 | 4;
@@ -1017,6 +1102,23 @@ export class LspClient {
           }>;
         };
         if (p?.uri) {
+          const current = this.documentVersion(p.uri);
+          // A late answer about another text must not replace the current one,
+          // nor bring a closed document back.
+          if (this.closed.has(p.uri)) break;
+          if (typeof p.version === 'number') {
+            if (current && p.version !== current) break;
+          } else if (this.overdue.has(p.uri)) {
+            const left = this.overdue.get(p.uri)! - 1;
+            if (left > 0) this.overdue.set(p.uri, left);
+            else this.overdue.delete(p.uri);
+            this.held.set(p.uri, normalizeDiagnostics(p.diagnostics));
+            break;
+          }
+          if (typeof p.version === 'number') this.overdue.delete(p.uri);
+          this.held.delete(p.uri);
+          this.heard.add(p.uri);
+          this.diagnosticsVersion.set(p.uri, current);
           this.diagnosticsCache.set(p.uri, normalizeDiagnostics(p.diagnostics));
           this.diagnosticsRevision.set(p.uri, this.getDiagnosticsRevision(p.uri) + 1);
           const waiters = this.diagnosticsWaiters.get(p.uri);

@@ -30,7 +30,7 @@ import type { FileChangeSummary, WorkspaceEditPreview } from '../lib/workspace-e
 const z = tool.schema;
 
 export interface CodeActionClientLike {
-  openDocument(uri: string, text: string, languageId: string): Promise<void>;
+  openDocument(uri: string, text: string, languageId: string): Promise<unknown>;
   codeAction(
     uri: string,
     range: LspRange,

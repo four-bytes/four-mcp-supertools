@@ -5,6 +5,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
+- **Before a release:** a session that works on a second repository is now refused by the LSP tools until that folder is listed in your own `~/.config/four-mcp-supertools/config.json`, for example `{ "lsp": { "allowedFolders": ["~/shared-code"] } }` (#143).
 - The LSP tools (`lsp_references`, `lsp_hover`, `lsp_diagnostics`, `lsp_code_action`), `file_outline` and `rename_symbol` work only on files inside the project, judged by their real location: the context directory, the git checkout around it, that repository's verified worktrees (none that holds the home directory) and the folders in `lsp.allowedFolders` of the user-level `~/.config/four-mcp-supertools/config.json` (or under `$XDG_CONFIG_HOME`); workspace edits from a language server that name any other file are refused as a whole (#143).
 - Server commands run one at a time per client and `workspace/applyEdit` is accepted only while one runs; a failed, stopped or timed-out command yields no edits (#143).
 - Workspace diagnostics list only files of the project below `directory`; links that do not resolve are refused (#143).
@@ -17,6 +18,10 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ### Added
 - `audit` is the last gate step of this repository (`bun run audit:gate`): it fails on critical or high advisories, and without a registry report it fails as `audit SKIPPED` instead of passing.
+- `collectDiagnostics` (`src/lib/lsp-collect.ts`): hands every changed file to its server before reading any answer and reports each as `checked`, `indexing`, `timeout` or `unavailable`; by default up to five unchanged files with errors are returned, and the result names how many more were left out (#142). Not used by the writing tools yet.
+
+### Fixed
+- A document that changed on disk is sent again (`didChange`), so diagnostics no longer describe the text as first opened; an answer that names an older version is ignored; one without a version is held back once for each earlier text still unanswered, and shown as unconfirmed if nothing else comes. Limits: a server without versions that reports in passes can have a late pass taken for the new text, and a pull-only server never confirms a clean file (#142).
 
 ## [0.22.3] - 2026-12-21
 

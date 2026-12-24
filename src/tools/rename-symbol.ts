@@ -654,7 +654,7 @@ export async function renameSymbol(input: RenameSymbolInput): Promise<RenameSymb
 // ────────────────────────────────────────────────────────────────
 
 export interface RenameClientLike {
-  openDocument(uri: string, text: string, languageId: string): Promise<void>;
+  openDocument(uri: string, text: string, languageId: string): Promise<unknown>;
   prepareRename(
     uri: string,
     line: number,
