@@ -6,15 +6,29 @@ import type { GateStamp, GateVerifyState } from '../lib/gate';
 import { logDebugEvent } from '../lib/debug-logger';
 import { verifyStamp } from '../lib/gate';
 
+/** What a current stamp covers and what it does not. */
+function coverage(stamp: GateStamp): string[] {
+  return [
+    ...stamp.steps.map((step) => {
+      const status = step.ok ? 'ok' : step.timedOut ? 'timeout' : 'fail';
+      const command = step.command ? ` (${step.command.join(' ')})` : '';
+      return `  ran: ${step.name} ${status}${command}`;
+    }),
+    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`),
+  ];
+}
+
 /** Shared state-text formatting for the `gate_verify` tool and the CLI. */
 export function formatGateVerifyResult(state: GateVerifyState, stamp: GateStamp | null): string {
   const prefix = stamp ? stamp.fingerprint.slice(0, 12) : '';
 
   switch (state) {
     case 'fresh-green':
-      return `fresh-green — fingerprint ${prefix}, gated ${stamp?.gatedAt}`;
     case 'fresh-red':
-      return `fresh-red — fingerprint ${prefix}, gated ${stamp?.gatedAt}`;
+      return [
+        `${state} — fingerprint ${prefix}, gated ${stamp?.gatedAt}`,
+        ...(stamp ? coverage(stamp) : []),
+      ].join('\n');
     case 'stale':
       return `stale — working tree changed since ${stamp?.gatedAt} (stamp ${prefix})`;
     default:
@@ -25,7 +39,7 @@ export function formatGateVerifyResult(state: GateVerifyState, stamp: GateStamp 
 export const gateVerifyTool = tool({
   description: `Verify a gate_run stamp without running the gate.
 
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. Corrupt or absent stamps report missing.`,
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"). Corrupt or absent stamps report missing.`,
 
   args: {
     directory: tool.schema

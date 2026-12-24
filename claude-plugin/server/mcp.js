@@ -15591,6 +15591,27 @@ function cloneStep(step) {
     ...step.hint !== undefined ? { hint: step.hint } : {}
   };
 }
+async function raceUnavailableReason(cwd, probe) {
+  const options = {
+    cwd,
+    env: { ...process.env },
+    timeoutMs: RACE_PROBE_TIMEOUT_MS
+  };
+  const args2 = ["-run=^$", "unicode/utf8"];
+  try {
+    const race = await probe(["go", "test", "-race", ...args2], options);
+    if (race.exitCode === 0 || race.timedOut)
+      return null;
+    const plain = await probe(["go", "test", ...args2], options);
+    if (plain.exitCode !== 0)
+      return null;
+    const lines = race.output.split(`
+`).map((line) => line.trim());
+    return lines.find((line) => line !== "" && !line.startsWith("#") && !line.startsWith("FAIL")) ?? `the probe exited with code ${race.exitCode}`;
+  } catch {
+    return null;
+  }
+}
 function hasDenoTestFiles(dir) {
   let inspected = 0;
   let visitedDirs = 0;
@@ -15639,12 +15660,13 @@ function hasBunProjectMarker(dir) {
   }
   return false;
 }
-async function detectGate(cwd, configSteps) {
+async function detectGate(cwd, configSteps, options = {}) {
   if (configSteps && configSteps.length > 0) {
     return { steps: configSteps.map(cloneStep) };
   }
   const dir = resolve8(cwd);
   const steps = [];
+  const notRun = [];
   const isPhp = isFile(join9(dir, "composer.json"));
   const denoRoot = findDenoRoot(dir);
   const isDeno = denoRoot !== null;
@@ -15654,6 +15676,9 @@ async function detectGate(cwd, configSteps) {
   const pkg = readPackage(dir);
   const scripts = pkg?.scripts ?? {};
   const hasLintScript = typeof scripts.lint === "string" && scripts.lint.trim().length > 0;
+  if (isGo && (isPhp || isDeno)) {
+    notRun.push(`no Go checks: go.mod is present, but auto-detection runs the ${isPhp ? "PHP" : "Deno"} checks only \u2014 list the Go commands in .supertools.json gate.steps`);
+  }
   const vendorPint = isPhp ? findVendorBinary("pint", dir) : null;
   const vendorPhpstan = isPhp ? findVendorBinary("phpstan", dir) : null;
   const vendorPhpunit = isPhp ? findVendorBinary("phpunit", dir) : null;
@@ -15693,8 +15718,11 @@ async function detectGate(cwd, configSteps) {
     }
   } else if (isGo) {
     steps.push({ name: "go-build", command: ["go", "build", "./..."], cwd: dir });
-    if (Bun.which("golangci-lint")) {
+    steps.push({ name: "go-vet", command: ["go", "vet", "./..."], cwd: dir });
+    if (Bun.which("golangci-lint", { PATH: process.env.PATH ?? "" })) {
       steps.push({ name: "golangci", command: ["golangci-lint", "run", "./..."], cwd: dir });
+    } else {
+      notRun.push("no golangci-lint run: golangci-lint is not on PATH");
     }
   } else if (isRust) {
     steps.push({
@@ -15745,7 +15773,12 @@ async function detectGate(cwd, configSteps) {
     steps.push({ name: "tests", command: ["deno", "test"], cwd: denoRoot });
     testsAdded = true;
   } else if (isGo) {
-    steps.push({ name: "tests", command: ["go", "test", "./..."], cwd: dir });
+    const noRace = await raceUnavailableReason(dir, options.probe ?? defaultGateRunner);
+    if (noRace !== null) {
+      notRun.push(`no race run: -race does not work here (${noRace}); the tests step is plain go test`);
+    }
+    const race = noRace === null ? ["-race"] : [];
+    steps.push({ name: "tests", command: ["go", "test", ...race, "./..."], cwd: dir });
     testsAdded = true;
   } else if (isRust) {
     steps.push({ name: "tests", command: ["cargo", "test"], cwd: dir, timeoutMs: 600000 });
@@ -15766,7 +15799,11 @@ async function detectGate(cwd, configSteps) {
     steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
     testsAdded = true;
   }
-  return testsAdded ? { steps } : { steps, testsSkipped: NO_TEST_RUNNER_REASON };
+  return {
+    steps,
+    ...testsAdded ? {} : { testsSkipped: NO_TEST_RUNNER_REASON },
+    ...notRun.length > 0 ? { notRun } : {}
+  };
 }
 function tail(text, lines = TAIL_LINES) {
   const parts2 = text.replace(/\r\n/g, `
@@ -15813,9 +15850,18 @@ function stampStep(step) {
     ok: step.ok,
     durationMs: step.durationMs,
     exitCode: step.exitCode,
+    ...step.command !== undefined ? { command: step.command } : {},
+    ...step.timedOut ? { timedOut: true } : {},
     ...step.detail !== undefined ? { detail: step.detail } : {},
     ...step.log !== undefined ? { log: step.log } : {}
   };
+}
+function timeoutNotice(step, timeoutMs, output) {
+  const reported = /^\s*--- FAIL:|WARNING: DATA RACE/m.test(output);
+  return [
+    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms; ${reported ? "the output up to then already reports failures" : "no test failure was reported up to then"}.`,
+    'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).'
+  ];
 }
 async function runGate(steps, options) {
   const gitDir = await findGitDir(options.cwd);
@@ -15862,20 +15908,23 @@ async function runGate(steps, options) {
     const startedAt = Date.now();
     let exitCode;
     let output;
+    let timedOut = false;
+    const timeoutMs = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
     try {
       const result = await runner(step.command, {
         cwd: step.cwd ?? options.cwd,
         env: { ...process.env, ...step.env ?? {} },
-        timeoutMs: step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS
+        timeoutMs
       });
       exitCode = result.exitCode;
       output = result.output;
+      timedOut = result.timedOut === true;
     } catch (error45) {
       exitCode = null;
       output = error45 instanceof Error ? error45.message : String(error45);
     }
     const durationMs = Date.now() - startedAt;
-    const ok = exitCode === 0;
+    const ok = exitCode === 0 && !timedOut;
     const logFile = join9(logDir, logFileNames[index]);
     let logError;
     try {
@@ -15884,20 +15933,33 @@ async function runGate(steps, options) {
     } catch (error45) {
       logError = error45 instanceof Error ? error45.message : String(error45);
     }
+    const head2 = [
+      ...timedOut ? timeoutNotice(step, timeoutMs, output) : [],
+      ...step.hint ? [step.hint] : []
+    ];
     const stepResult = {
       name: step.name,
       ok,
       durationMs,
       exitCode,
+      command: [...step.command],
+      ...timedOut ? { timedOut } : {},
       ...logError === undefined ? { log: logFile, logLines: countLines(output) } : { logError },
-      ...ok ? {} : { detail: step.hint ? `${step.hint}
-${tail(output, TAIL_LINES - 1)}` : tail(output) }
+      ...ok ? {} : { detail: [...head2, tail(output, TAIL_LINES - head2.length)].join(`
+`) }
     };
     results.push(stepResult);
     if (!ok)
       break;
   }
   const failed = results.some((step) => !step.ok);
+  const stoppedAt = results.find((step) => !step.ok)?.name;
+  const notRun = [
+    ...options.notRun ?? [],
+    ...options.testsSkipped !== undefined ? [`no tests: ${options.testsSkipped}`] : [],
+    ...steps.slice(results.length).map((step) => `${step.name}: not reached after ${stoppedAt}`)
+  ];
+  const uncovered = notRun.length > 0 ? { notRun } : {};
   const overall = failed ? "red" : options.testsSkipped !== undefined ? "incomplete" : "green";
   const stamp = {
     version: 1,
@@ -15907,7 +15969,8 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
     head,
     gatedAt: (options.now ?? (() => new Date))().toISOString(),
     overall: overall === "green" ? "green" : "red",
-    steps: results.map(stampStep)
+    steps: results.map(stampStep),
+    ...uncovered
   };
   const testsSkipped = options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
   try {
@@ -15919,12 +15982,20 @@ ${tail(output, TAIL_LINES - 1)}` : tail(output) }
       stamp: null,
       stampPath: null,
       ...testsSkipped,
+      ...uncovered,
       error: `Could not write stamp: ${error45 instanceof Error ? error45.message : String(error45)}`
     };
   }
-  return { overall, steps: results, stamp, stampPath: stampPath(gitDir), ...testsSkipped };
+  return {
+    overall,
+    steps: results,
+    stamp,
+    stampPath: stampPath(gitDir),
+    ...testsSkipped,
+    ...uncovered
+  };
 }
-var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, DENO_SCAN_MAX_DIRS = 500, DENO_TEST_LINE, defaultGateRunner = async (command, options) => {
+var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", RACE_PROBE_TIMEOUT_MS = 300000, DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, DENO_SCAN_MAX_DIRS = 500, DENO_TEST_LINE, defaultGateRunner = async (command, options) => {
   const proc = Bun.spawn(command, {
     cwd: options.cwd,
     env: options.env,
@@ -15932,7 +16003,9 @@ var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate
     stderr: "pipe"
   });
   let killTimer;
+  let timedOut = false;
   const timer = setTimeout(() => {
+    timedOut = true;
     proc.kill();
     killTimer = setTimeout(() => {
       proc.kill(9);
@@ -15944,7 +16017,7 @@ var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate
       new Response(proc.stderr).text()
     ]);
     const exitCode = await proc.exited;
-    return { exitCode, output: `${stdout}${stderr}` };
+    return { exitCode, output: `${stdout}${stderr}`, ...timedOut ? { timedOut } : {} };
   } finally {
     clearTimeout(timer);
     if (killTimer !== undefined)
@@ -15986,11 +16059,11 @@ var init_gate_run = __esm(() => {
   gateRunTool = tool({
     description: `Run the project's full local quality gate once and record the result in .git/four-gate.json.
 
-Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
+Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + go vet + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
 
-Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test -race (plain go test where the race detector does not work, reported as "no race run") / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
 
-A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp records the working-tree fingerprint, per-step results and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
+A non-empty .supertools.json "gate.steps" replaces auto-detection. A step stopped at its time limit (timeoutMs, default 600000) is marked "timeout", not "fail". Lines starting "not run:" name what the run does not cover. The stamp records the working-tree fingerprint, per-step commands and results, what was not run and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
     },
@@ -16005,7 +16078,8 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         const detection = await detectGate(directory, loaded.config.gate.steps);
         const result = await runGate(detection.steps, {
           cwd: directory,
-          testsSkipped: detection.testsSkipped
+          testsSkipped: detection.testsSkipped,
+          notRun: detection.notRun
         });
         if (result.error)
           return `Error: ${result.error}`;
@@ -16013,7 +16087,8 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         const lines = [];
         for (const step of result.steps) {
           const seconds = (step.durationMs / 1000).toFixed(1);
-          lines.push(`  ${step.name.padEnd(width)}  ${step.ok ? "ok" : "fail"}  ${seconds}s`);
+          const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
+          lines.push(`  ${step.name.padEnd(width)}  ${status}  ${seconds}s`);
           if (!step.ok && step.detail) {
             for (const detailLine of step.detail.split(`
 `).slice(-20)) {
@@ -16029,6 +16104,10 @@ A non-empty .supertools.json "gate.steps" replaces auto-detection. The stamp rec
         }
         if (result.testsSkipped) {
           lines.push(`  ${"tests".padEnd(width)}  skipped  (${result.testsSkipped})`);
+        }
+        for (const entry of result.notRun ?? []) {
+          if (entry !== `no tests: ${result.testsSkipped}`)
+            lines.push(`not run: ${entry}`);
         }
         lines.push(`overall: ${result.overall}`);
         if (result.stampPath)
@@ -16057,13 +16136,26 @@ __export(exports_gate_verify, {
   gateVerifyTool: () => gateVerifyTool,
   formatGateVerifyResult: () => formatGateVerifyResult
 });
+function coverage(stamp) {
+  return [
+    ...stamp.steps.map((step) => {
+      const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
+      const command = step.command ? ` (${step.command.join(" ")})` : "";
+      return `  ran: ${step.name} ${status}${command}`;
+    }),
+    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`)
+  ];
+}
 function formatGateVerifyResult(state, stamp) {
   const prefix = stamp ? stamp.fingerprint.slice(0, 12) : "";
   switch (state) {
     case "fresh-green":
-      return `fresh-green \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}`;
     case "fresh-red":
-      return `fresh-red \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}`;
+      return [
+        `${state} \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}`,
+        ...stamp ? coverage(stamp) : []
+      ].join(`
+`);
     case "stale":
       return `stale \u2014 working tree changed since ${stamp?.gatedAt} (stamp ${prefix})`;
     default:
@@ -16078,7 +16170,7 @@ var init_gate_verify = __esm(() => {
   gateVerifyTool = tool({
     description: `Verify a gate_run stamp without running the gate.
 
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. Corrupt or absent stamps report missing.`,
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"). Corrupt or absent stamps report missing.`,
     args: {
       directory: tool.schema.string().optional().describe("Project directory to verify (defaults to the tool context directory). Use to verify a foreign repo.")
     },

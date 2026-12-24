@@ -244,9 +244,11 @@ Run the project's full local quality gate once and write the result to `.git/fou
 
 0. **lockfile** — only when `bun.lock` exists: `bun install --frozen-lockfile`. Fails when `bun.lock` no longer matches `package.json`; the detail starts with "bun.lock out of sync with package.json — run bun install and commit bun.lock".
 1. **lint** — `package.json` `scripts.lint` → `bun run lint`; else Deno → `deno lint .`; else PHP + `vendor/bin/pint` → `php vendor/bin/pint --test`.
-2. **static analysis** — PHP + `vendor/bin/phpstan` → `php vendor/bin/phpstan analyse --no-progress`; TS `scripts.typecheck` → `bun run typecheck`, else tsconfig → `bun x tsc --noEmit`; Deno → `deno check <export entry>`; Go → `go build ./...` + `golangci-lint run ./...` (when installed); Rust → `cargo clippy --all-targets`.
+2. **static analysis** — PHP + `vendor/bin/phpstan` → `php vendor/bin/phpstan analyse --no-progress`; TS `scripts.typecheck` → `bun run typecheck`, else tsconfig → `bun x tsc --noEmit`; Deno → `deno check <export entry>`; Go → `go build ./...`, `go vet ./...` and `golangci-lint run ./...` (when installed, else reported under "not run"); Rust → `cargo clippy --all-targets`.
 3. **framework gate** — only when `bin/console` exists: `cache:clear`, `lint:container`, `lint:yaml`, `lint:twig`, `lint:xliff`, skipping commands the console does not list.
-4. **tests** — PHPUnit / `deno test` / `go test ./...` / `cargo test` / Vitest / Jest / `bun test`.
+4. **tests** — PHPUnit / `deno test` / `go test -race ./...` / `cargo test` / Vitest / Jest / `bun test`.
+   - **Go race detector:** `-race` needs cgo, a C compiler and a supported platform, so it is probed by running `go test -race` on a small standard package. Only when that fails while the same run without `-race` passes does the step become `go test ./...`, and the output and stamp say `no race run`. There is no `-count=1`: unchanged packages may come from the test cache.
+   - A PHP or Deno project that also has a `go.mod` gets no Go steps; this is reported under "not run".
    - `deno test` is chosen when `deno.json`/`deno.jsonc` exists. For a project without one, the Deno test-file heuristic applies only when no Bun/Node project marker exists: a recursive scan (skipping `node_modules`, `.git`, `dist`, `vendor`, `target`, `.next`, `coverage`, `build`, `.worktrees`; at most 200 `_test.ts`/`.test.ts` files and 500 visited directories) matches a line starting with optional whitespace then `Deno.test(` (`^\s*Deno\.test\(`; inline strings and comments do not match) and picks `deno test`. A Bun/Node marker is checked first and wins over the heuristic.
    - With a Bun/Node marker, test-runner precedence is: Vitest/Jest from `package.json` (`bun x vitest run` / `bun x jest`) wins first, then `bun test`. `bun test` is the fallback only when a Bun/Node marker exists in the project root: `package.json`, `bun.lock`, `bun.lockb` or `bunfig.toml`. A TS project with `tsconfig.json` but no Bun/Node marker gets no `bun test` fallback (no tests step, red/incomplete unless tests are configured).
    - **No test runner detected:** no tests step runs. `gate_run` prints `  tests  skipped  (no test runner detected — set .supertools.json gate.steps)`, reports `overall: incomplete` and writes a `red` stamp, so `gate_verify` reports `fresh-red` until tests are configured. The CLI exits 1.
@@ -256,7 +258,9 @@ PHP steps run with `XDEBUG_MODE=off`.
 
 **Parameters:** `directory` (optional) — project directory, defaults to the tool context.
 
-**Output:** one line per executed step (`  <name>  ok|fail  <seconds>s`), a `tests  skipped  (<reason>)` line when no test runner was detected (padded to the same step-name width), failure details only (tail ≤ 20 lines) plus one `    log: <absolute path> (N lines)` line for a failed step — or `    log not written: <reason>` when the log could not be written — then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
+**Time limit:** a step is stopped after `timeoutMs` (default 600000, settable per step in `gate.steps`). It is marked `timeout` instead of `fail`, the detail starts with "time limit reached" and says whether failures had been reported by then. The stamp is red.
+
+**Output:** one line per executed step (`  <name>  ok|fail|timeout  <seconds>s`), one `not run: <what>` line per check the run does not cover, a `tests  skipped  (<reason>)` line when no test runner was detected (padded to the same step-name width), failure details only (tail ≤ 20 lines) plus one `    log: <absolute path> (N lines)` line for a failed step — or `    log not written: <reason>` when the log could not be written — then `overall: green|red|incomplete`, stamp path and fingerprint prefix.
 
 **Logs:** each executed step's complete combined stdout+stderr is written to `<gitDir>/four-gate/<step>.log`, using the absolute path derived from the resolved git directory (the same base as the `.git/four-gate.json` stamp; in a linked worktree where `.git` is a file the real git dir is `.git/worktrees/<name>`, so logs land under `<main>/.git/worktrees/<name>/four-gate/` and the printed path is that absolute path), overwritten on every run, green steps included. A failed log write never aborts the gate: the step still runs and records its result and stamp without a log path, and the tool prints `    log not written: <reason>` instead. Stale `*.log` files from removed steps are deleted at the start of each run. Step names are sanitized to a safe file name (letters, digits, `.`, `_`, `-` are kept; `:` and other characters become `_`). If several step names sanitize to the same base (for example `a:b` and `a/b` → `a_b`), each colliding step gets a deterministic `-<8hex>` suffix derived from the original name and occurrence so the logs stay distinct; unique names keep `<base>.log`. `N` counts the lines of the full output (`''` → 0, a single trailing newline adds no line, CRLF is normalized). The failure detail stays the short tail.
 
@@ -272,12 +276,13 @@ PHP steps run with `XDEBUG_MODE=off`.
   "gatedAt": "2026-12-09T12:00:00.000Z",
   "overall": "green",
   "steps": [
-    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "log": "/path/to/repo/.git/four-gate/lint.log" }
-  ]
+    { "name": "lint", "ok": true, "durationMs": 812, "exitCode": 0, "command": ["bun", "run", "lint"], "log": "/path/to/repo/.git/four-gate/lint.log" }
+  ],
+  "notRun": ["tests: not reached after lint"]
 }
 ```
 
-Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. The stamp version, validation and `gate_verify` are unchanged.
+Each executed step carries an optional absolute `log` path (green and red steps; derived from the resolved git dir, so it is valid in linked worktrees too); line counts are not stored in the stamp. Each step also records its `command`, and `timedOut: true` when it was stopped at its time limit. The optional `notRun` list names what the run does not cover (no race run, golangci-lint missing, no test runner, steps not reached after a failure). For configured `gate.steps` only the last of these applies. The stamp version stays 1.
 
 The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untracked, non-ignored file (path + bytes), so any edit or new file invalidates it.
 
@@ -297,7 +302,7 @@ The fingerprint is SHA-256 over `HEAD`, `git diff HEAD --binary` and every untra
 
 ### `gate_verify`
 
-Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token:
+Never runs the gate. Recomputes the working-tree fingerprint and compares it with `.git/four-gate.json`. The result starts with the state token; a fresh result then lists one `ran:` line per step (with its command) and one `not run:` line per gap:
 
 - `fresh-green` — stamp matches and the gated tree is green
 - `fresh-red` — stamp matches but the gate was red

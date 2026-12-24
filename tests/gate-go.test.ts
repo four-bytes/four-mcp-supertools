@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+// What a gate stamp claims (#177): race run, go vet, what was left out, and a
+// time limit that is not a test failure.
+
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { detectGate, findGitDir, readStamp, runGate, verifyStamp } from '../src/lib/gate';
+import type { GateRunner, GateStep } from '../src/lib/gate';
+import { gateRunTool } from '../src/tools/gate-run';
+import { formatGateVerifyResult } from '../src/tools/gate-verify';
+
+const dirs: string[] = [];
+const savedEnv = { CGO_ENABLED: process.env.CGO_ENABLED, PATH: process.env.PATH };
+
+afterEach(() => {
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function project(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'supertools-gate-go-'));
+  dirs.push(dir);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), content, 'utf8');
+  }
+  Bun.spawnSync(['git', 'init', '-q'], { cwd: dir });
+  return dir;
+}
+
+const GO_MOD = 'module example.test/demo\n\ngo 1.21\n';
+
+/** Answers the probe: whether `go test` works with and without -race. */
+function probe(race: number | 'timeout', plain = 0): GateRunner {
+  return async (command) => {
+    if (!command.includes('-race')) return { exitCode: plain, output: '' };
+    if (race === 'timeout') return { exitCode: null, output: '', timedOut: true };
+    return { exitCode: race, output: race === 0 ? '' : 'go: -race requires cgo\n' };
+  };
+}
+
+async function testsCommand(runner: GateRunner): Promise<string[] | undefined> {
+  const dir = project({ 'go.mod': GO_MOD });
+  const detection = await detectGate(dir, undefined, { probe: runner });
+  return detection.steps.find((step) => step.name === 'tests')?.command;
+}
+
+function toolCtx(dir: string) {
+  return {
+    sessionID: 'test-session',
+    messageID: 'test-message',
+    agent: 'test-agent',
+    directory: dir,
+    worktree: dir,
+    abort: new globalThis.AbortController().signal,
+    metadata: () => ({}),
+    ask: async () => {},
+  };
+}
+
+async function gateRun(dir: string): Promise<string> {
+  const raw = await gateRunTool.execute({ directory: dir }, toolCtx(dir));
+  return typeof raw === 'string' ? raw : raw.output;
+}
+
+async function stampOf(dir: string) {
+  return readStamp((await findGitDir(dir)) as string)!;
+}
+
+describe('Go steps', () => {
+  it('runs go vet as its own step', async () => {
+    const dir = project({ 'go.mod': GO_MOD });
+    const { steps } = await detectGate(dir, undefined, { probe: probe(0) });
+    expect(steps.find((step) => step.name === 'go-vet')?.command).toEqual(['go', 'vet', './...']);
+  });
+
+  it('tests with -race and keeps the test cache', async () => {
+    expect(await testsCommand(probe(0))).toEqual(['go', 'test', '-race', './...']);
+  });
+
+  it('tests without -race and says why when only the race run fails', async () => {
+    const dir = project({ 'go.mod': GO_MOD });
+    const detection = await detectGate(dir, undefined, { probe: probe(2) });
+
+    expect(detection.steps.at(-1)?.command).toEqual(['go', 'test', './...']);
+    expect(detection.notRun).toContain(
+      'no race run: -race does not work here (go: -race requires cgo); the tests step is plain go test'
+    );
+  });
+
+  it('keeps -race when go test fails without it too', async () => {
+    expect(await testsCommand(probe(1, 1))).toContain('-race');
+  });
+
+  it('keeps -race when the probe runs into its time limit', async () => {
+    expect(await testsCommand(probe('timeout'))).toContain('-race');
+  });
+
+  it('says that golangci-lint did not run when it is not installed', async () => {
+    const dir = project({ 'go.mod': GO_MOD });
+    process.env.PATH = dir;
+    const detection = await detectGate(dir, undefined, { probe: probe(0) });
+    expect(detection.notRun).toContain('no golangci-lint run: golangci-lint is not on PATH');
+  });
+
+  it('says that Go is not checked when Deno takes precedence', async () => {
+    const dir = project({ 'go.mod': GO_MOD, 'deno.json': '{}' });
+    const detection = await detectGate(dir);
+    expect(detection.notRun?.[0]).toStartWith('no Go checks:');
+  });
+});
+
+describe('what the stamp names', () => {
+  const steps: GateStep[] = [
+    { name: 'build', command: ['build', 'all'] },
+    { name: 'tests', command: ['test', 'all'] },
+  ];
+  const passing: GateRunner = async () => ({ exitCode: 0, output: '' });
+  const failing: GateRunner = async () => ({ exitCode: 1, output: 'broken\n' });
+
+  it('records each command', async () => {
+    const dir = project({});
+    await runGate(steps, { cwd: dir, runner: passing });
+    expect((await stampOf(dir)).steps.map((step) => step.command)).toEqual([
+      ['build', 'all'],
+      ['test', 'all'],
+    ]);
+  });
+
+  it('records the steps not reached after a failure', async () => {
+    const dir = project({});
+    await runGate(steps, { cwd: dir, runner: failing });
+    expect((await stampOf(dir)).notRun).toEqual(['tests: not reached after build']);
+  });
+
+  it('records that no tests ran without a test runner', async () => {
+    const dir = project({});
+    await runGate([], { cwd: dir, testsSkipped: 'nothing found' });
+    expect((await stampOf(dir)).notRun).toEqual(['no tests: nothing found']);
+  });
+
+  it('is shown by gate_verify', async () => {
+    const dir = project({});
+    await runGate(steps, { cwd: dir, runner: passing, notRun: ['no race run: example'] });
+    const { state, stamp } = await verifyStamp(dir);
+    const lines = formatGateVerifyResult(state, stamp).split('\n');
+
+    expect(lines[0]).toStartWith('fresh-green — ');
+    expect(lines.slice(1)).toEqual([
+      '  ran: build ok (build all)',
+      '  ran: tests ok (test all)',
+      '  not run: no race run: example',
+    ]);
+  });
+});
+
+describe('time limit', () => {
+  function slowProject(): string {
+    const step = { name: 'tests', command: ['sleep', '5'], timeoutMs: 200 };
+    return project({ '.supertools.json': JSON.stringify({ gate: { steps: [step] } }) });
+  }
+
+  it('is reported as such and names timeoutMs', async () => {
+    const dir = slowProject();
+    const output = await gateRun(dir);
+
+    expect(output).toMatch(/^ {2}tests {2}timeout {2}/m);
+    expect(output).toContain('time limit reached: "tests" was stopped after 200 ms');
+    expect(output).toContain('no test failure was reported up to then');
+    expect(output).toContain('"timeoutMs"');
+    expect((await stampOf(dir)).steps[0].timedOut).toBe(true);
+    const { state, stamp } = await verifyStamp(dir);
+    expect(formatGateVerifyResult(state, stamp)).toContain('ran: tests timeout (sleep 5)');
+  });
+
+  it('does not mark a failed test as a time limit', async () => {
+    const dir = project({});
+    const runner: GateRunner = async () => ({ exitCode: 1, output: '--- FAIL: TestX\n' });
+    const result = await runGate([{ name: 'tests', command: ['t'] }], { cwd: dir, runner });
+    expect(result.steps[0].timedOut).toBeUndefined();
+    expect(result.steps[0].detail).not.toContain('time limit');
+  });
+
+  it('mentions failures printed before the stop', async () => {
+    const dir = project({});
+    const runner: GateRunner = async () => ({
+      exitCode: null,
+      output: '--- FAIL: TestX\n',
+      timedOut: true,
+    });
+    const result = await runGate([{ name: 'tests', command: ['t'] }], { cwd: dir, runner });
+    expect(result.steps[0].detail).toContain('already reports failures');
+  });
+
+  it('is red even when the stopped command exits with 0', async () => {
+    const dir = project({});
+    const runner: GateRunner = async () => ({ exitCode: 0, output: '', timedOut: true });
+    const result = await runGate([{ name: 'tests', command: ['t'] }], { cwd: dir, runner });
+    expect(result.overall).toBe('red');
+  });
+});
+
+// Real toolchain: only where this machine can build and run a race binary.
+const canRace =
+  Bun.which('go') !== null &&
+  Bun.spawnSync(['go', 'test', '-race', '-run=^$', 'unicode/utf8']).exitCode === 0;
+
+const RACY: Record<string, string> = {
+  // go vet wants 1.22 for the range over a number below.
+  'go.mod': GO_MOD.replace('go 1.21', 'go 1.22'),
+  'racy_test.go': `package demo
+
+import (
+	"sync"
+	"testing"
+)
+
+func TestRace(t *testing.T) {
+	n := 0
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n++
+		}()
+	}
+	wg.Wait()
+	t.Log(n)
+}
+`,
+};
+
+describe.skipIf(!canRace)('gate_run on a real Go project', () => {
+  it('is red for a data race without any configuration', async () => {
+    const dir = project(RACY);
+    const output = await gateRun(dir);
+
+    expect(output).toContain('race detected during execution of test');
+    expect(output).toContain('overall: red');
+  }, 300_000);
+
+  it('is not red without cgo, and says that no race run took place', async () => {
+    const dir = project(RACY);
+    process.env.CGO_ENABLED = '0';
+    const output = await gateRun(dir);
+
+    expect(output).toContain('not run: no race run');
+    expect(output).toContain('overall: green');
+    expect((await stampOf(dir)).notRun?.join('\n')).toContain('no race run');
+  }, 300_000);
+});
