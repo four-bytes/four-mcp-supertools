@@ -5,9 +5,14 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
+- Dependencies updated (#180): `@modelcontextprotocol/sdk` 1.32.3, `@opencode-ai/plugin` 1.19.6, minimum versions for some transitive packages in `overrides`; plugin bundle rebuilt. `overrides` act on this repository and its committed bundle only; an install of the package resolves its dependencies on its own.
+- `@opencode/plugin` is no longer a dependency: its only runtime use was an identity helper. The V2 setup is typed by hand in `src/lib/v2-adapter.ts` and no longer checked against upstream types.
 - Where auto-detection runs the Go checks, `gate_run` tests with `go test -race ./...` and runs `go vet ./...` as its own step (#177). It falls back to plain `go test`, and says `no race run`, only when the race probe fails while the same probe without `-race` passes. In a PHP or Deno project the Go checks stay left out and are named as not run.
 - The stamp records each step's command and, in `notRun`, what was not checked; `gate_verify` lists both and marks its first line when something was not run or an older `gate_run` wrote the stamp.
 - A step stopped at its time limit is reported as `timeout` and names `timeoutMs`, not as a failed test.
+
+### Added
+- `audit` is the last gate step of this repository (`bun run audit:gate`): it fails on critical or high advisories, and without a registry report it fails as `audit SKIPPED` instead of passing.
 
 ## [0.22.3] - 2026-12-21
 
