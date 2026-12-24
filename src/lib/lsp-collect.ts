@@ -94,7 +94,10 @@ async function answer(
       });
     }
     // A newer write took the document over: this one can no longer be answered.
-    if (client.documentVersion(uri) !== version) break;
+    if (client.documentVersion(uri) !== version) {
+      latest = [];
+      break;
+    }
 
     const pushed = client.currentDiagnostics(uri);
     const current = pushed?.length ? pushed : pulled.length ? pulled : pushed;
@@ -108,7 +111,7 @@ async function answer(
         return { uri, state: 'checked', diagnostics: current };
       }
     }
-    await Bun.sleep(POLL_MS);
+    await Bun.sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
   }
   return { uri, state: client.busy ? 'indexing' : 'timeout', diagnostics: latest };
 }
@@ -142,11 +145,14 @@ export async function collectDiagnostics(
 
   const mine = new Set(changed.map((one) => one.uri));
   const others: Collected['others'] = [];
+  const seen = new Set(mine);
   for (const client of new Set(changed.map((one) => one.client))) {
     for (const uri of client?.diagnosedUris() ?? []) {
-      if (mine.has(uri) || others.some((o) => o.uri === uri)) continue;
+      if (seen.has(uri)) continue;
       const errors = client!.getDiagnostics(uri).filter((d) => d.severity === 1);
-      if (errors.length) others.push({ uri, diagnostics: errors });
+      if (!errors.length) continue;
+      seen.add(uri);
+      others.push({ uri, diagnostics: errors });
     }
   }
   others.sort((a, b) => a.uri.localeCompare(b.uri));

@@ -1,8 +1,8 @@
 {
   "package": "@four-bytes/four-mcp-supertools",
   "version": "0.22.3",
-  "commit": "b4bbf22",
-  "builtAt": "2026-12-24T21:16:23.188Z",
+  "commit": "20d536e",
+  "builtAt": "2026-12-24T21:55:08.849Z",
   "files": {
     "mcp.js": {
       "sha256": "abecc02f85a84131df04ae26d79db5d3de4e6839a5b6c140a6b2c016aaa18426"

@@ -157,7 +157,7 @@ describe('collectDiagnostics', () => {
   it('shows a silent server as a timeout and a missing one as unavailable', async () => {
     const { files } = await collectDiagnostics(
       [doc(server(), 'f', 'SILENT'), doc(null, 'g', 'x')],
-      { timeoutMs: 400, settleMs: 100 }
+      { timeoutMs: 1500, settleMs: 100 }
     );
     expect(files.map((f) => f.state)).toEqual(['timeout', 'unavailable']);
   });
@@ -171,7 +171,9 @@ describe('collectDiagnostics', () => {
       quick
     );
     expect(now.files.map((f) => f.diagnostics.length)).toEqual([1, 1]);
-    expect(now.others).toHaveLength(5);
+    expect(now.others.map((one) => one.uri)).toEqual(
+      Array.from({ length: 5 }, (_, i) => `file:///work/old${i}`)
+    );
     expect(now.othersOmitted).toBe(2);
   });
 
@@ -219,6 +221,18 @@ describe('collectDiagnostics', () => {
     expect([pulled.files[0].state, messages(pulled.files[0])]).toEqual(['checked', ['pulled']]);
     const hung = await collectDiagnostics([doc(server('pull'), 'u', 'NEVERPULL PUSHBAD')], quick);
     expect([hung.files[0].state, messages(hung.files[0])]).toEqual(['checked', ['pushed']]);
+  });
+
+  it('returns nothing of a version a newer write took over', async () => {
+    const client = server();
+    const first = collectDiagnostics([doc(client, 'z', 'use gone')], {
+      timeoutMs: 1500,
+      settleMs: 400,
+    });
+    await Bun.sleep(200);
+    await client.openDocument('file:///work/z', 'fine', 'x');
+    const { files } = await first;
+    expect([files[0].state, files[0].diagnostics]).toEqual(['timeout', []]);
   });
 
   it('waits for an answer to stand, for servers that report in passes', async () => {
