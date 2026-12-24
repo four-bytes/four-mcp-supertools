@@ -5,7 +5,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
-- The LSP tools (`lsp_references`, `lsp_hover`, `lsp_diagnostics`, `lsp_code_action`), `file_outline` and the LSP path of `rename_symbol` work only on files inside the project directory, judged by their real location; workspace edits from a language server that name any other file are refused as a whole (#143).
+- The LSP tools (`lsp_references`, `lsp_hover`, `lsp_diagnostics`, `lsp_code_action`), `file_outline` and the LSP path of `rename_symbol` work only on files inside the project, judged by their real location: the context directory, the git checkout around it, that repository's verified worktrees and the folders in `lsp.allowedFolders` of the user-level `~/.config/four-mcp-supertools/config.json`; workspace edits from a language server that name any other file are refused as a whole (#143).
 - The tool call's `AbortSignal` now reaches LSP requests: a stopped call ends at once and sends `$/cancelRequest`; server start stays shared between callers (#143).
 
 ## [0.22.3] - 2026-12-21

@@ -143,6 +143,12 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 
 The LSP registry resolves each server's project root from markers (nearest `tsconfig.json`/`package.json`, `deno.json(c)`, `go.work` before `go.mod`, `composer.json`, and the outermost Cargo `[workspace]`), pools one client per server and canonical root, and shuts idle clients down after 10 minutes. Deno projects use `deno lsp`; `.supertools.json` accepts `lsp.servers` overrides and `lsp.idleTimeoutMs` (negative disables idle shutdown).
 
+The LSP tools and `file_outline` open and write only files of the project: the session's directory, the git checkout containing it and that repository's worktrees (each must point back to the repository). Without git the session's directory is the limit. More folders can be allowed only in your own `~/.config/four-mcp-supertools/config.json` (or under `$XDG_CONFIG_HOME`), with absolute or `~/` paths:
+
+```json
+{ "lsp": { "allowedFolders": ["~/shared-code"] } }
+```
+
 `lsp_code_action` is language-agnostic and prints one line per action. Typical kinds: Go — `refactor.extract.function`/`.variable` and `quickfix` stub methods; Rust — `refactor.extract.function` and fill match arms; TypeScript/JavaScript — `refactor.extract.function`/`.constant` and `source.organizeImports`. Apply with `index`, exact `title` or exact `kind`; `dryRun` returns the diff summary without writing.
 
 ### Symfony (3)

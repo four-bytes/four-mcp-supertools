@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+/**
+ * The git side of the project limit. A checkout brings its own `.git` data, so
+ * nothing read from it is believed until the other side confirms it.
+ */
+
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+
+const GIT_TIMEOUT_MS = 5000;
+
+/** True when `path` is `dir` or lies below it; both real, compared part by part. */
+export function isWithin(dir: string, path: string): boolean {
+  const target = path.split(sep).filter(Boolean);
+  return dir
+    .split(sep)
+    .filter(Boolean)
+    .every((part, index) => target[index] === part);
+}
+
+function real(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function firstLine(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8').split(/\r?\n/)[0];
+  } catch {
+    return null;
+  }
+}
+
+/** Target of a `.git` file (`gitdir: …`), or null when `dir/.git` is not one. */
+function gitFileTarget(dir: string): string | null {
+  const dotGit = join(dir, '.git');
+  try {
+    if (!lstatSync(dotGit).isFile()) return null;
+  } catch {
+    return null;
+  }
+  const match = /^gitdir: (.+)$/.exec(firstLine(dotGit) ?? '');
+  return match ? real(resolve(dir, match[1])) : null;
+}
+
+/** Someone else's repository higher up must not set the limit. */
+function isOwn(path: string): boolean {
+  const uid = process.getuid?.();
+  if (uid === undefined) return true;
+  try {
+    return statSync(path).uid === uid;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Top level of the checkout containing `dir`, found on disk. git is not asked:
+ * `core.worktree` and `GIT_DIR` would let the repository or the environment
+ * name any folder.
+ */
+export function gitTopLevel(dir: string): string | null {
+  for (let current = dir; ; current = dirname(current)) {
+    const dotGit = join(current, '.git');
+    if (existsSync(dotGit)) {
+      const gitDir = gitFileTarget(current) ?? dotGit;
+      const valid = existsSync(join(gitDir, 'HEAD')) && isOwn(current) && isOwn(dotGit);
+      return valid ? current : null;
+    }
+    if (current === dirname(current)) return null;
+  }
+}
+
+/** Common dir of a linked worktree, only when both sides name each other. */
+function linkedCommonDir(dir: string): string | null {
+  const gitDir = gitFileTarget(dir);
+  if (!gitDir || basename(dirname(gitDir)) !== 'worktrees') return null;
+  const common = dirname(dirname(gitDir));
+
+  const back = firstLine(join(gitDir, 'gitdir'));
+  const shared = firstLine(join(gitDir, 'commondir'));
+  if (!back || !shared) return null;
+  if (real(resolve(gitDir, back)) !== real(join(dir, '.git'))) return null;
+  return real(resolve(gitDir, shared)) === common ? common : null;
+}
+
+/** Common dir of a main checkout: a real `.git` folder, not a link to one. */
+function mainCommonDir(dir: string): string | null {
+  const dotGit = join(dir, '.git');
+  try {
+    if (!lstatSync(dotGit).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return real(dotGit);
+}
+
+/**
+ * `git worktree list` with nothing inherited from the environment or the user's
+ * and system configuration, and no `git` taken from the project itself.
+ */
+function listWorktrees(commonDir: string, top: string): string[] {
+  const path = (process.env.PATH ?? '')
+    .split(delimiter)
+    .filter((entry) => {
+      const location = isAbsolute(entry) ? real(entry) : null;
+      return location !== null && !isWithin(top, location);
+    })
+    .join(delimiter);
+  const git = Bun.which('git', { PATH: path });
+  if (!git) return [];
+
+  const result = Bun.spawnSync(
+    [
+      git,
+      '--no-pager',
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      `--git-dir=${commonDir}`,
+      'worktree',
+      'list',
+      '--porcelain',
+    ],
+    {
+      cwd: dirname(commonDir),
+      env: {
+        PATH: path,
+        LC_ALL: 'C',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_OPTIONAL_LOCKS: '0',
+      },
+      stdout: 'pipe',
+      stderr: 'ignore',
+      timeout: GIT_TIMEOUT_MS,
+    }
+  );
+  if (result.exitCode !== 0) return [];
+  return result.stdout
+    .toString()
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+}
+
+/** Checkouts of the same repository as `top` that confirm they belong to it. */
+export function verifiedWorktrees(top: string): string[] {
+  const common = linkedCommonDir(top) ?? mainCommonDir(top);
+  if (!common) return [];
+
+  return listWorktrees(common, top).flatMap((listed) => {
+    const dir = real(listed);
+    if (!dir) return [];
+    const belongs = linkedCommonDir(dir) === common || mainCommonDir(dir) === common;
+    return belongs ? [dir] : [];
+  });
+}

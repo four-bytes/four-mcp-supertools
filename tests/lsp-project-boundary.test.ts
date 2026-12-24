@@ -32,7 +32,10 @@ let project: string;
 let outside: string;
 let sibling: string;
 
+let configHome: string | undefined;
+
 beforeEach(() => {
+  configHome = process.env.XDG_CONFIG_HOME;
   base = realpathSync(mkdtempSync(join(tmpdir(), 'supertools-boundary-')));
   project = join(base, 'app');
   outside = join(base, 'other');
@@ -45,12 +48,16 @@ beforeEach(() => {
   symlinkSync(outside, join(project, 'dir-link'));
   symlinkSync(join(outside, 'absent.ts'), join(project, 'dangling.ts'));
   resetLspRegistry();
+  // The user's own allow list must not decide these tests.
+  process.env.XDG_CONFIG_HOME = join(base, 'config');
 });
 
 afterEach(async () => {
   await getLspRegistry().shutdownAll();
   resetLspRegistry();
   rmSync(base, { recursive: true, force: true });
+  if (configHome === undefined) delete process.env.XDG_CONFIG_HOME;
+  else process.env.XDG_CONFIG_HOME = configHome;
 });
 
 const WAYS = [
