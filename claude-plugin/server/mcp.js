@@ -16225,6 +16225,9 @@ function real(path) {
 }
 function firstLine(file2) {
   try {
+    const stat = statSync6(file2);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES)
+      return null;
     return readFileSync10(file2, "utf8").split(/\r?\n/)[0];
   } catch {
     return null;
@@ -16286,10 +16289,14 @@ function mainCommonDir(dir) {
   }
   return real(dotGit);
 }
+function isCheckoutOf(commonDir, dir) {
+  const top = gitTopLevel(dir);
+  return top !== null && (linkedCommonDir(top) ?? mainCommonDir(top)) === commonDir;
+}
 function listWorktrees(commonDir, top) {
   const path = (process.env.PATH ?? "").split(delimiter).filter((entry) => {
     const location = isAbsolute(entry) ? real(entry) : null;
-    return location !== null && !isWithin(top, location);
+    return location !== null && !isWithin(top, location) && !isCheckoutOf(commonDir, location);
   }).join(delimiter);
   const git = Bun.which("git", { PATH: path });
   if (!git)
@@ -16335,7 +16342,7 @@ function verifiedWorktrees(top) {
     return belongs ? [dir] : [];
   });
 }
-var GIT_TIMEOUT_MS = 5000;
+var GIT_TIMEOUT_MS = 5000, MAX_POINTER_BYTES = 8192;
 var init_project_git = () => {};
 
 // src/lib/project-boundary.ts
@@ -16368,8 +16375,7 @@ function userFolders(project) {
   const configHome = process.env.XDG_CONFIG_HOME;
   const file2 = realLocation(join12(configHome && isAbsolute2(configHome) ? configHome : join12(home, ".config"), "four-mcp-supertools", "config.json"));
   const realHome = realLocation(home);
-  const projectHoldsHome = realHome !== null && isWithin(project, realHome);
-  if (file2 === null || !projectHoldsHome && isWithin(project, file2))
+  if (file2 === null || project !== realHome && isWithin(project, file2))
     return [];
   let listed;
   try {
@@ -18398,8 +18404,9 @@ async function applyWorkspaceEdit(edit, opts) {
   let normalized;
   try {
     normalized = normalizeWorkspaceEdit(edit);
+    const inProject = projectFilter(opts.root);
     for (const path of normalized.keys()) {
-      if (!isInProject(opts.root, path))
+      if (!inProject(path))
         throw new Error(outsideProjectHint(path));
     }
   } catch (err2) {

@@ -11,7 +11,7 @@ import { readFile as readFilePromise, writeFile as writeFilePromise } from 'node
 import { fileURLToPath } from 'node:url';
 import { currentSignal } from './lsp-abort';
 import type { LspTextEdit, LspWorkspaceEdit } from './lsp-client';
-import { isInProject, outsideProjectHint } from './project-boundary';
+import { outsideProjectHint, projectFilter } from './project-boundary';
 
 export interface FileChangeSummary {
   path: string;
@@ -244,8 +244,9 @@ export async function applyWorkspaceEdit(
   try {
     normalized = normalizeWorkspaceEdit(edit);
     // Server-named paths are checked before any of them is read.
+    const inProject = projectFilter(opts.root);
     for (const path of normalized.keys()) {
-      if (!isInProject(opts.root, path)) throw new Error(outsideProjectHint(path));
+      if (!inProject(path)) throw new Error(outsideProjectHint(path));
     }
   } catch (err) {
     return {

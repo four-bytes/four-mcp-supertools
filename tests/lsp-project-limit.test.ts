@@ -238,6 +238,28 @@ describe('project limit: a repository cannot widen it', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it('does not take git from another checkout of the repository', () => {
+    const marker = join(base, 'ran');
+    for (const checkout of [repo, tree]) {
+      mkdirSync(join(checkout, 'bin'));
+      writeFileSync(join(checkout, 'bin', 'git'), `#!/bin/sh\ntouch ${marker}\n`);
+      chmodSync(join(checkout, 'bin', 'git'), 0o755);
+    }
+    const path = process.env.PATH;
+    process.env.PATH = `${join(repo, 'bin')}:${path}`;
+    expect(isInProject(tree, join(repo, 'a.ts'))).toBe(true);
+    process.env.PATH = `${join(tree, 'bin')}:${path}`;
+    expect(isInProject(repo, join(tree, 'a.ts'))).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not read a pointer that is not a small plain file', () => {
+    const pointer = join(repo, '.git', 'worktrees', 'tree', 'commondir');
+    rmSync(pointer);
+    expect(Bun.spawnSync(['mkfifo', pointer]).exitCode).toBe(0);
+    expect(isInProject(tree, join(repo, 'a.ts'))).toBe(false);
+  });
+
   it('does not take git from the project', () => {
     const marker = join(base, 'ran');
     mkdirSync(join(repo, 'bin'));
@@ -260,6 +282,15 @@ describe("project limit: the user's own list", () => {
   it('skips relative and non-string entries', () => {
     allow(['../other', '.', 7]);
     expectClosed(repo);
+  });
+
+  it('is not read by a session in a folder above the home directory', () => {
+    const home = join(plain, 'home');
+    allow([other], join(home, '.config'));
+    process.env.HOME = home;
+    delete process.env.XDG_CONFIG_HOME;
+    expect(isInProject(plain, join(other, 'a.ts'))).toBe(false);
+    expect(isInProject(home, join(other, 'a.ts'))).toBe(true);
   });
 
   it('is never read from inside the project', () => {

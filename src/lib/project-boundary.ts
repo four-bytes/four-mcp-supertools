@@ -43,7 +43,7 @@ function realLocation(path: string): string | null {
 
 /**
  * `lsp.allowedFolders` of the user's config. Never read from a file that lies in
- * the project; a home directory that is itself the project is the exception.
+ * the project; a session in the home directory itself is the exception.
  */
 function userFolders(project: string): string[] {
   const home = process.env.HOME || homedir();
@@ -56,8 +56,7 @@ function userFolders(project: string): string[] {
     )
   );
   const realHome = realLocation(home);
-  const projectHoldsHome = realHome !== null && isWithin(project, realHome);
-  if (file === null || (!projectHoldsHome && isWithin(project, file))) return [];
+  if (file === null || (project !== realHome && isWithin(project, file))) return [];
 
   let listed: unknown;
   try {

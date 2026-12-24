@@ -28,8 +28,13 @@ function real(path: string): string | null {
   }
 }
 
+/** git's pointer files hold one path; anything else (a pipe would block) is not read. */
+const MAX_POINTER_BYTES = 8192;
+
 function firstLine(file: string): string | null {
   try {
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) return null;
     return readFileSync(file, 'utf8').split(/\r?\n/)[0];
   } catch {
     return null;
@@ -100,6 +105,12 @@ function mainCommonDir(dir: string): string | null {
   return real(dotGit);
 }
 
+/** True when `dir` lies in any checkout of the repository with this common dir. */
+function isCheckoutOf(commonDir: string, dir: string): boolean {
+  const top = gitTopLevel(dir);
+  return top !== null && (linkedCommonDir(top) ?? mainCommonDir(top)) === commonDir;
+}
+
 /**
  * `git worktree list` with nothing inherited from the environment or the user's
  * and system configuration, and no `git` taken from the project itself.
@@ -109,7 +120,7 @@ function listWorktrees(commonDir: string, top: string): string[] {
     .split(delimiter)
     .filter((entry) => {
       const location = isAbsolute(entry) ? real(entry) : null;
-      return location !== null && !isWithin(top, location);
+      return location !== null && !isWithin(top, location) && !isCheckoutOf(commonDir, location);
     })
     .join(delimiter);
   const git = Bun.which('git', { PATH: path });
