@@ -7,8 +7,8 @@ import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugi
 /**
  * Structural view of the OpenCode V2 `ToolEditor`.
  *
- * The concrete type lives in `@opencode/plugin` (and drags in `effect` types). The
- * adapter only needs `add`, so it stays decoupled from that dependency here.
+ * Taken from `ToolEditor` of `@opencode/plugin` 2.6.7, reduced to `add`. That
+ * package is not a dependency, so nothing checks this against upstream.
  */
 export interface V2ToolRegistration {
   name: string;
@@ -19,6 +19,22 @@ export interface V2ToolRegistration {
 
 export interface V2ToolEditor {
   add(tool: V2ToolRegistration): void;
+}
+
+/**
+ * Narrow copy of `Context` from `@opencode/plugin` 2.6.7
+ * (`dist/promise/plugin.d.ts`), reduced to what `setup` reads. It is not checked
+ * against upstream: compare it by hand when OpenCode changes its plugin API.
+ */
+export interface V2PluginContext {
+  readonly options: Readonly<Record<string, unknown>>;
+  readonly location: {
+    readonly directory: string;
+    readonly project: { readonly directory: string };
+  };
+  readonly tool: {
+    readonly transform: (callback: (editor: V2ToolEditor) => void) => Promise<unknown>;
+  };
 }
 
 /** Subset of the V2 tool context the adapter maps onto the V1 tool context. */

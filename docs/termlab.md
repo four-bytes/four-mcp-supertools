@@ -113,7 +113,7 @@ error: "timeout"` with the steps captured so far.
 ```jsonc
 {
   "command": "cargo run --example demo",
-  "cwd": "/home/robby/four-turbo-tui",
+  "cwd": "/home/dev/four-turbo-tui",
   "width": 120,
   "height": 40,
   "steps": [
@@ -359,5 +359,5 @@ tmux is absent). This replay is known to match tmux exactly.
 
 ## Follow-up (outside this repo)
 
-- Allow the tools in `~/.personal-config/opencode/agents/*.md` and mention them
-  in `ai-shared-rules` developer-rules.
+- Allow the tools in your own opencode configuration (agent files) and mention
+  them in your developer rules.

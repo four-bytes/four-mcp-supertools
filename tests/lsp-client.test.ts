@@ -645,15 +645,11 @@ describe('LspClient — code actions', () => {
     expect(resolved?.edit).toBeDefined();
   });
 
-  it('collects edits pushed through workspace/applyEdit', async () => {
-    expect(client.drainApplyEdits()).toEqual([]);
+  it('returns the edits a command pushed through workspace/applyEdit', async () => {
+    const edits = await client.executeCommand('mock.run', [1]);
 
-    await client.executeCommand('mock.run', [1]);
-
-    const edits = client.drainApplyEdits();
     expect(edits).toHaveLength(1);
     expect(Object.keys(edits[0].changes ?? {})).toEqual(['file:///test.ts']);
-    expect(client.drainApplyEdits()).toEqual([]);
   });
 
   it('returns empty results when the process is not running', async () => {
@@ -666,6 +662,5 @@ describe('LspClient — code actions', () => {
     ).toEqual([]);
     expect(await deadClient.resolveCodeAction({ title: 'x' })).toBeNull();
     await expect(deadClient.executeCommand('x')).rejects.toThrow('LSP server not running');
-    expect(deadClient.drainApplyEdits()).toEqual([]);
   });
 });

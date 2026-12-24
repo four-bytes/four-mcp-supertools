@@ -2,12 +2,11 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import type { Plugin } from '@opencode-ai/plugin';
-import { define } from '@opencode/plugin/promise/plugin';
 import { logDebugEvent } from './lib/debug-logger';
 import type { RegistryLogger } from './lib/modules/registry';
 import { buildToolMap } from './lib/modules/registry';
 import { peekLspRegistry } from './lib/lsp-registry';
-import type { ToolLocation, V2ToolEditor } from './lib/v2-adapter';
+import type { ToolLocation, V2PluginContext } from './lib/v2-adapter';
 import { toV2Registration } from './lib/v2-adapter';
 
 const PLUGIN_ID = 'four-mcp-supertools';
@@ -19,7 +18,7 @@ const disposeLspRegistry = async (): Promise<void> => {
 /**
  * Diagnostics sink for the V2 setup.
  *
- * V2 exposes no `client.app.log` endpoint (@opencode/plugin 2.4.3: `Context.app`
+ * V2 exposes no `client.app.log` endpoint (@opencode/plugin 2.6.7: `Context.app`
  * is `{ name, version, channel }`) and console output breaks the TUI, so the
  * JSONL debug log is the plugin's only non-console channel. Without a logger the
  * registry silently drops invalid options, unknown modules and a malformed
@@ -63,27 +62,24 @@ const server: Plugin = async (ctx, options) => {
  * - V1 (OpenCode ≥ 1.18.29) picks up `server` and gets the classic tool map.
  */
 export default {
-  ...define({
-    id: PLUGIN_ID,
-    async setup(ctx) {
-      const directory = ctx.location?.directory ?? process.cwd();
-      const worktree = ctx.location?.project?.directory ?? directory;
-      const location: ToolLocation = { directory, worktree };
+  id: PLUGIN_ID,
+  async setup(ctx: V2PluginContext) {
+    const directory = ctx.location?.directory ?? process.cwd();
+    const worktree = ctx.location?.project?.directory ?? directory;
+    const location: ToolLocation = { directory, worktree };
 
-      const tools = await buildToolMap(ctx.options as Record<string, unknown> | undefined, {
-        ...location,
-        logger: v2Logger,
-      });
+    const tools = await buildToolMap(ctx.options, {
+      ...location,
+      logger: v2Logger,
+    });
 
-      await ctx.tool.transform((editor) => {
-        const target = editor as unknown as V2ToolEditor;
-        for (const [name, definition] of Object.entries(tools)) {
-          target.add(toV2Registration(name, definition, location));
-        }
-      });
+    await ctx.tool.transform((editor) => {
+      for (const [name, definition] of Object.entries(tools)) {
+        editor.add(toV2Registration(name, definition, location));
+      }
+    });
 
-      return disposeLspRegistry;
-    },
-  }),
+    return disposeLspRegistry;
+  },
   server,
 };
