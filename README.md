@@ -143,7 +143,7 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 
 The LSP registry resolves each server's project root from markers (nearest `tsconfig.json`/`package.json`, `deno.json(c)`, `go.work` before `go.mod`, `composer.json`, and the outermost Cargo `[workspace]`), pools one client per server and canonical root, and shuts idle clients down after 10 minutes. Deno projects use `deno lsp`; `.supertools.json` accepts `lsp.servers` overrides and `lsp.idleTimeoutMs` (negative disables idle shutdown).
 
-The LSP tools and `file_outline` open and write only files of the project: the session's directory, the git checkout containing it and that repository's worktrees (each must point back to the repository). Without git the session's directory is the limit, and so it is when the checkout holds your home directory (a dotfiles repository, or one at `/`). More folders can be allowed only in your own `~/.config/four-mcp-supertools/config.json` (or under `$XDG_CONFIG_HOME`), with absolute or `~/` paths:
+The LSP tools, `file_outline` and `change_route_path` open and write only files of the project: the session's directory, the git checkout containing it and that repository's worktrees (each must point back to the repository). Without git the session's directory is the limit, and so it is when the checkout holds your home directory (a dotfiles repository, or one at `/`). More folders can be allowed only in your own `~/.config/four-mcp-supertools/config.json` (or under `$XDG_CONFIG_HOME`), with absolute or `~/` paths:
 
 ```json
 { "lsp": { "allowedFolders": ["~/shared-code"] } }
@@ -878,7 +878,7 @@ tree-sitter.
 
 - `oldPath` (string) — Exact route path to replace (e.g. `/api/orders`)
 - `newPath` (string) — Replacement route path
-- `directory` (string, optional) — Scan root; defaults to the tool context directory
+- `directory` (string, optional) — Scan root inside the project (same limit as the LSP tools); defaults to the tool context directory
 - `files` (string[], optional) — Explicit files (absolute or relative to the scan
   root); skips the scan
 - `maxFiles` (number, optional) — Cap on scanned PHP files, default `500`
@@ -889,6 +889,8 @@ tree-sitter.
 Type-aware structural search and replace for Rust via `rust-analyzer`, the Rust
 counterpart to `batch_edit`. Runs in the nearest Cargo project (`Cargo.toml` at or
 above `directory`) and returns compact references only, never file contents.
+`directory` and the Cargo root must lie inside the project (same limit as the LSP tools). Which files
+rust-analyzer loads from there is decided by the Cargo project.
 
 - `mode: "search"` runs `rust-analyzer search '<pattern>'`. The CLI prints the
   matched source text without locations, so the tool maps every match back to the

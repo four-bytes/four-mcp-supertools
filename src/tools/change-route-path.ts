@@ -3,11 +3,12 @@
 
 import { existsSync } from 'node:fs';
 import { readFile as readFilePromise, readdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tool } from '@opencode-ai/plugin';
 import type { Node, Tree } from 'web-tree-sitter';
 import { logDebugEvent } from '../lib/debug-logger';
 import { namedChildren, nodeText, parsePhpStrict, walkNodes } from '../lib/php-parser';
+import { outsideProjectHint, projectFilter } from '../lib/project-boundary';
 
 const z = tool.schema;
 
@@ -29,7 +30,7 @@ export interface RouteRewriteResult {
 export interface ChangeRoutePathInput {
   oldPath: string;
   newPath: string;
-  /** Scan root; defaults to the tool context directory. */
+  /** Scan root inside the project; defaults to the tool context directory. */
   directory?: string;
   /** Explicit files (absolute or relative to the scan root) — skips the walk. */
   files?: string[];
@@ -217,11 +218,22 @@ export async function changeRoutePath(
       };
     }
 
-    const root = resolve(input.directory ?? defaultDirectory ?? process.cwd());
+    const context = resolve(defaultDirectory ?? process.cwd());
+    const inProject = projectFilter(context);
+    const root = resolve(context, input.directory ?? '.');
+    if (!inProject(root)) {
+      return {
+        success: false,
+        scanned: 0,
+        changedFiles: 0,
+        changes: [],
+        error: outsideProjectHint(input.directory ?? root),
+      };
+    }
 
     let files: string[];
     if (input.files && input.files.length > 0) {
-      files = input.files.map((file) => (isAbsolute(file) ? file : resolve(root, file)));
+      files = input.files.map((file) => resolve(root, file));
     } else {
       const maxFiles = input.maxFiles ?? DEFAULT_MAX_FILES;
       const scan = await collectPhpFiles(root, maxFiles);
@@ -239,6 +251,7 @@ export async function changeRoutePath(
 
     for (const file of files) {
       try {
+        if (!inProject(file)) throw new Error(outsideProjectHint(file));
         if (!existsSync(file)) throw new Error(`File not found: ${file}`);
         const source = await readFilePromise(file, 'utf-8');
         const result = await rewriteRoutePaths(source, input.oldPath, input.newPath, file);
@@ -286,7 +299,10 @@ export const changeRoutePathTool = tool({
   args: {
     oldPath: z.string().describe('Exact route path to replace, e.g. /api/orders'),
     newPath: z.string().describe('Replacement route path'),
-    directory: z.string().optional().describe('Scan root; defaults to the tool context directory'),
+    directory: z
+      .string()
+      .optional()
+      .describe('Scan root inside the project; defaults to the tool context directory'),
     files: z
       .array(z.string())
       .optional()

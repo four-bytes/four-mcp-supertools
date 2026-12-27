@@ -2,9 +2,10 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool, type ToolContext } from '@opencode-ai/plugin';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
 import type { RegistryLogger } from '../lib/modules/registry';
 import { findCargoRootFromDir } from '../lib/rust-module';
+import { outsideProjectHint, projectFilter } from '../lib/project-boundary';
 import {
   buildSsrRule,
   collectRustFiles,
@@ -89,7 +90,7 @@ export function createRustSsrTool(options: { logger?: RegistryLogger } = {}) {
       directory: tool.schema
         .string()
         .optional()
-        .describe('Project directory to inspect (defaults to the project directory).'),
+        .describe('Directory inside the project to inspect (defaults to the project directory).'),
       limit: tool.schema
         .number()
         .optional()
@@ -130,8 +131,18 @@ export function createRustSsrTool(options: { logger?: RegistryLogger } = {}) {
         }
         const activeRunner = runner ?? defaultRustAnalyzerRunner;
 
-        const startDir = args.directory ?? ctx.directory;
+        const context = ctx.directory ?? process.cwd();
+        const inProject = projectFilter(context);
+        const startDir = resolve(context, args.directory ?? '.');
+        const refuse = (path: string) =>
+          finish(
+            { available: true, error: 'outside-project', message: outsideProjectHint(path) },
+            { available: true, error: 'outside-project' }
+          );
+        if (!inProject(startDir)) return refuse(args.directory ?? startDir);
         const root = findCargoRootFromDir(startDir);
+        // The Cargo root is searched upwards, so it needs its own check.
+        if (root && !inProject(root)) return refuse(root);
         if (!root) {
           return finish(
             {
