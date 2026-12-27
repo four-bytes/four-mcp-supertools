@@ -31959,19 +31959,6 @@ function mapRustAnalyzerFailure(exitCode, stderr) {
   }
   return { error: "rust-analyzer-failed", message, exitCode };
 }
-function buildSsrRule(pattern, replacement) {
-  const trimmedPattern = pattern.trim();
-  if (trimmedPattern.includes("==>>"))
-    return trimmedPattern;
-  if (trimmedPattern === "") {
-    throw new Error("pattern is required");
-  }
-  const trimmedReplacement = replacement?.trim();
-  if (!trimmedReplacement) {
-    throw new Error('replacement is required for replace mode unless pattern already contains "==>>"');
-  }
-  return `${trimmedPattern} ==>> ${trimmedReplacement}`;
-}
 function collectRustFiles(root, maxFiles = 50000, maxBytes = 64 * 1024 * 1024) {
   const files = [];
   let bytes = 0;
@@ -31998,105 +31985,6 @@ function collectRustFiles(root, maxFiles = 50000, maxBytes = 64 * 1024 * 1024) {
   };
   walk(root);
   return files;
-}
-function toLines(text) {
-  if (text === "")
-    return [];
-  const lines = text.split(`
-`);
-  if (lines[lines.length - 1] === "")
-    lines.pop();
-  return lines;
-}
-function lcsLength(a, b) {
-  const width = b.length;
-  let prev = new Uint32Array(width + 1);
-  let curr = new Uint32Array(width + 1);
-  for (let i3 = 1;i3 <= a.length; i3++) {
-    for (let j = 1;j <= width; j++) {
-      if (a[i3 - 1] === b[j - 1])
-        curr[j] = prev[j - 1] + 1;
-      else
-        curr[j] = Math.max(prev[j], curr[j - 1]);
-    }
-    const swap = prev;
-    prev = curr;
-    curr = swap;
-  }
-  return prev[width];
-}
-function countLineChanges(before, after) {
-  const a = toLines(before);
-  const b = toLines(after);
-  let prefix = 0;
-  const maxPrefix = Math.min(a.length, b.length);
-  while (prefix < maxPrefix && a[prefix] === b[prefix])
-    prefix++;
-  let suffix = 0;
-  const maxSuffix = Math.min(a.length - prefix, b.length - prefix);
-  while (suffix < maxSuffix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) {
-    suffix++;
-  }
-  const midA = a.slice(prefix, a.length - suffix);
-  const midB = b.slice(prefix, b.length - suffix);
-  if (midA.length === 0)
-    return { added: midB.length, removed: 0 };
-  if (midB.length === 0)
-    return { added: 0, removed: midA.length };
-  const common = midA.length * midB.length > 4000000 ? 0 : lcsLength(midA, midB);
-  return { added: midB.length - common, removed: midA.length - common };
-}
-function diffRustSnapshots(before, after, root) {
-  const beforeMap = new Map(before.map((file2) => [file2.path, file2.content]));
-  const afterMap = new Map(after.map((file2) => [file2.path, file2.content]));
-  const paths = new Set([...beforeMap.keys(), ...afterMap.keys()]);
-  const files = [];
-  let added = 0;
-  let removed = 0;
-  for (const path of paths) {
-    const beforeContent = beforeMap.get(path);
-    const afterContent = afterMap.get(path);
-    let fileAdded = 0;
-    let fileRemoved = 0;
-    if (beforeContent === undefined && afterContent !== undefined) {
-      fileAdded = toLines(afterContent).length;
-    } else if (afterContent === undefined && beforeContent !== undefined) {
-      fileRemoved = toLines(beforeContent).length;
-    } else if (beforeContent !== undefined && afterContent !== undefined) {
-      if (beforeContent === afterContent)
-        continue;
-      const changes = countLineChanges(beforeContent, afterContent);
-      fileAdded = changes.added;
-      fileRemoved = changes.removed;
-    } else {
-      continue;
-    }
-    files.push({ file: relative8(root, path), added: fileAdded, removed: fileRemoved });
-    added += fileAdded;
-    removed += fileRemoved;
-  }
-  files.sort((a, b) => a.file.localeCompare(b.file));
-  return { files, added, removed };
-}
-function restoreRustSnapshot(before, current) {
-  const beforeMap = new Map(before.map((file2) => [file2.path, file2.content]));
-  const currentMap = new Map(current.map((file2) => [file2.path, file2.content]));
-  let restored = 0;
-  let deleted = 0;
-  for (const [path, content] of beforeMap) {
-    const existing = currentMap.get(path);
-    if (existing !== content) {
-      writeFileSync6(path, content);
-      restored++;
-    }
-  }
-  for (const path of currentMap.keys()) {
-    if (!beforeMap.has(path)) {
-      rmSync(path, { force: true });
-      deleted++;
-    }
-  }
-  return { restored, deleted };
 }
 function isTokenStart(content, offset) {
   if (offset === 0)
@@ -32221,23 +32109,15 @@ function clampTimeout(value, fallback) {
     return fallback;
   return Math.min(MAX_TIMEOUT_MS2, Math.max(MIN_TIMEOUT_MS, Math.floor(value)));
 }
-function restoreSafely(before, root, logger) {
-  try {
-    return restoreRustSnapshot(before, collectRustFiles(root));
-  } catch (error62) {
-    logger?.("warn", `rust_ssr restore failed: ${toMessage(error62)}`);
-    return null;
-  }
-}
 function createRustSsrTool(options = {}) {
   const { logger } = options;
   return tool({
     description: DESCRIPTION,
     args: {
-      mode: tool.schema.enum(["search", "replace"]).optional().default("search").describe("search: locate matches; replace: structural rewrite"),
-      pattern: tool.schema.string().describe('Search pattern, or a full "pattern ==>> replacement" rule'),
-      replacement: tool.schema.string().optional().describe('Replacement for replace mode (unless pattern already contains "==>>")'),
-      dryRun: tool.schema.boolean().optional().default(true).describe("replace: restore the files afterwards, returning only the diff"),
+      mode: tool.schema.enum(["search", "replace"]).optional().default("search").describe("search: locate matches. replace is disabled"),
+      pattern: tool.schema.string().describe("Search pattern"),
+      replacement: tool.schema.string().optional().describe("Unused while replace is disabled"),
+      dryRun: tool.schema.boolean().optional().default(true).describe("Unused while replace is disabled"),
       directory: tool.schema.string().optional().describe("Directory inside the project to inspect (defaults to the project directory)."),
       limit: tool.schema.number().optional().default(100).describe("Maximum search matches to return (default: 100)"),
       timeoutMs: tool.schema.number().optional().describe(`Process timeout in ms (clamped to ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS2})`)
@@ -32254,6 +32134,14 @@ function createRustSsrTool(options = {}) {
           metadata: { mode, ...metadata2 }
         };
       };
+      if (mode === "replace") {
+        return finish({
+          available: true,
+          mode,
+          error: "replace-disabled",
+          message: 'replace is disabled: a dry run could leave files changed. Use mode "search".'
+        }, { available: true, error: "replace-disabled" });
+      }
       try {
         const runner = ctx.rustAnalyzerRunner;
         const availability = ctx.rustAnalyzerAvailable;
@@ -32281,130 +32169,52 @@ function createRustSsrTool(options = {}) {
             message: `No Cargo.toml found at or above ${startDir}`
           }, { available: true, error: "no-project" });
         }
-        if (mode === "search") {
-          const limit = args2.limit ?? 100;
-          const timeoutMs2 = clampTimeout(args2.timeoutMs, SEARCH_TIMEOUT_MS);
-          let raw2;
-          try {
-            raw2 = await activeRunner(["search", pattern], { cwd: root, timeoutMs: timeoutMs2 });
-          } catch (error62) {
-            return finish({
-              available: true,
-              mode,
-              root,
-              pattern,
-              error: "rust-analyzer-failed",
-              message: toMessage(error62)
-            }, { available: true, error: "rust-analyzer-failed" });
-          }
-          if (raw2.exitCode !== 0) {
-            const failure2 = mapRustAnalyzerFailure(raw2.exitCode, raw2.stderr);
-            return finish({ available: true, mode, root, pattern, ...failure2 }, { available: true, error: failure2.error, exitCode: raw2.exitCode });
-          }
-          let located;
-          try {
-            located = locateSearchMatches(raw2.stdout, collectRustFiles(root), limit);
-          } catch (error62) {
-            return finish({
-              available: true,
-              mode,
-              root,
-              pattern,
-              error: "rust-analyzer-failed",
-              message: toMessage(error62)
-            }, { available: true, error: "rust-analyzer-failed" });
-          }
-          const matches = located.matches.map((match) => ({
-            file: relative9(root, match.file),
-            line: match.line,
-            text: match.text
-          }));
+        const limit = args2.limit ?? 100;
+        const timeoutMs = clampTimeout(args2.timeoutMs, SEARCH_TIMEOUT_MS);
+        let raw;
+        try {
+          raw = await activeRunner(["search", pattern], { cwd: root, timeoutMs });
+        } catch (error62) {
           return finish({
             available: true,
             mode,
             root,
             pattern,
-            count: matches.length,
-            unlocated: located.unlocated,
-            matches
-          }, { available: true, count: matches.length, unlocated: located.unlocated });
-        }
-        let rule;
-        try {
-          rule = buildSsrRule(pattern, args2.replacement);
-        } catch (error62) {
-          return finish({
-            available: true,
-            mode,
-            root,
-            error: "invalid-pattern",
-            message: toMessage(error62)
-          }, { available: true, error: "invalid-pattern" });
-        }
-        const dryRun = args2.dryRun ?? true;
-        const timeoutMs = clampTimeout(args2.timeoutMs, REPLACE_TIMEOUT_MS);
-        let before;
-        try {
-          before = collectRustFiles(root);
-        } catch (error62) {
-          return finish({
-            available: true,
-            mode,
-            root,
-            rule,
-            dryRun,
             error: "rust-analyzer-failed",
             message: toMessage(error62)
-          }, { available: true, error: "rust-analyzer-failed", dryRun });
-        }
-        let raw;
-        try {
-          raw = await activeRunner(["ssr", rule], { cwd: root, timeoutMs });
-        } catch (error62) {
-          restoreSafely(before, root, logger);
-          throw error62;
-        }
-        let after;
-        try {
-          after = collectRustFiles(root);
-        } catch (error62) {
-          restoreSafely(before, root, logger);
-          throw error62;
-        }
-        const diff = diffRustSnapshots(before, after, root);
-        const shouldRestore = dryRun || raw.exitCode !== 0;
-        let restored;
-        if (shouldRestore) {
-          try {
-            restored = restoreRustSnapshot(before, after);
-          } catch (error62) {
-            logger?.("warn", `rust_ssr restore failed: ${toMessage(error62)}`);
-          }
+          }, { available: true, error: "rust-analyzer-failed" });
         }
         if (raw.exitCode !== 0) {
           const failure2 = mapRustAnalyzerFailure(raw.exitCode, raw.stderr);
+          return finish({ available: true, mode, root, pattern, ...failure2 }, { available: true, error: failure2.error, exitCode: raw.exitCode });
+        }
+        let located;
+        try {
+          located = locateSearchMatches(raw.stdout, collectRustFiles(root), limit);
+        } catch (error62) {
           return finish({
             available: true,
             mode,
             root,
-            rule,
-            dryRun,
-            ...failure2,
-            ...restored ? { restored: restored.restored, deleted: restored.deleted } : {}
-          }, { available: true, error: failure2.error, exitCode: raw.exitCode, dryRun });
+            pattern,
+            error: "rust-analyzer-failed",
+            message: toMessage(error62)
+          }, { available: true, error: "rust-analyzer-failed" });
         }
+        const matches = located.matches.map((match) => ({
+          file: relative9(root, match.file),
+          line: match.line,
+          text: match.text
+        }));
         return finish({
           available: true,
           mode,
           root,
-          rule,
-          dryRun,
-          applied: !dryRun,
-          files: diff.files,
-          added: diff.added,
-          removed: diff.removed,
-          ...restored ? { restored: restored.restored, deleted: restored.deleted } : {}
-        }, { available: true, dryRun, applied: !dryRun, files: diff.files.length });
+          pattern,
+          count: matches.length,
+          unlocated: located.unlocated,
+          matches
+        }, { available: true, count: matches.length, unlocated: located.unlocated });
       } catch (error62) {
         return finish({
           available: true,
@@ -32415,7 +32225,7 @@ function createRustSsrTool(options = {}) {
     }
   });
 }
-var SEARCH_TIMEOUT_MS = 120000, REPLACE_TIMEOUT_MS = 180000, MIN_TIMEOUT_MS = 1000, MAX_TIMEOUT_MS2 = 600000, DESCRIPTION = 'Rust structural search & replace via rust-analyzer. search: pattern \u2192 matches with path:line. replace: takes "pattern ==>> replacement" (or pattern + replacement) and returns a dry-run diff summary by default; pass dryRun:false to write. Failures are mapped (invalid-pattern, unresolved-pattern, no-project, internal-error). Requires rust-analyzer.', rustSsrTool;
+var SEARCH_TIMEOUT_MS = 120000, MIN_TIMEOUT_MS = 1000, MAX_TIMEOUT_MS2 = 600000, DESCRIPTION = "Rust structural search via rust-analyzer: pattern \u2192 matches with path:line. Runs cargo check including the build scripts of the project (writes target/, a missing Cargo.lock may be created), so use it on trusted projects only. replace is disabled: a dry run could leave files changed.", rustSsrTool;
 var init_rust_ssr2 = __esm(() => {
   init_dist();
   init_rust_module();

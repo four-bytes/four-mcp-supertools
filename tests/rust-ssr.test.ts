@@ -329,134 +329,31 @@ describe('rust_ssr tool — search', () => {
   });
 });
 
-describe('rust_ssr tool — replace', () => {
-  it('restores the file after a dry-run replace and reports the diff', async () => {
-    const original = 'pub fn render(c: &mut Canvas) { c.set_style(1); }\n';
-    const dir = makeProject({ 'Cargo.toml': CARGO, 'src/lib.rs': original });
-    const file = join(dir, 'src/lib.rs');
-    const runner: RustAnalyzerRunner = async () => {
-      writeFileSync(file, 'pub fn render(c: &mut Canvas) { c.set_style(2); }\n', 'utf8');
+describe('rust_ssr tool — replace is disabled', () => {
+  it('starts nothing and leaves the files alone, dry run or not', async () => {
+    const dir = copyRealFixture();
+    const file = join(dir, 'src', 'lib.rs');
+    const original = readFileSync(file, 'utf8');
+    let calls = 0;
+    const rustAnalyzerRunner: RustAnalyzerRunner = async () => {
+      calls++;
       return { exitCode: 0, stdout: '', stderr: '' };
     };
 
-    const result = toolObject(
-      await runTool(
-        { mode: 'replace', pattern: '1', replacement: '2' },
-        mockCtx(dir, { rustAnalyzerRunner: runner })
-      )
-    );
-    const output = parseOutput<{
-      dryRun: boolean;
-      applied: boolean;
-      files: { file: string; added: number; removed: number }[];
-      added: number;
-      removed: number;
-      restored?: number;
-    }>(result);
+    for (const dryRun of [true, false]) {
+      const result = toolObject(
+        await runTool(
+          { mode: 'replace', pattern: '1 ==>> 2', dryRun },
+          mockCtx(dir, { rustAnalyzerRunner })
+        )
+      );
+      const output = parseOutput<{ error: string; message: string }>(result);
 
-    expect(output.dryRun).toBe(true);
-    expect(output.applied).toBe(false);
-    expect(output.files).toEqual([{ file: 'src/lib.rs', added: 1, removed: 1 }]);
-    expect(output.added).toBe(1);
-    expect(output.removed).toBe(1);
-    expect(output.restored).toBe(1);
+      expect(output.error).toBe('replace-disabled');
+      expect(output.message).toContain('dry run could leave files changed');
+    }
+    expect(calls).toBe(0);
     expect(readFileSync(file, 'utf8')).toBe(original);
-  });
-
-  it('keeps the change when dryRun is false', async () => {
-    const dir = makeProject({ 'Cargo.toml': CARGO, 'src/lib.rs': 'let a = 1;\n' });
-    const file = join(dir, 'src/lib.rs');
-    const runner: RustAnalyzerRunner = async () => {
-      writeFileSync(file, 'let a = 2;\n', 'utf8');
-      return { exitCode: 0, stdout: '', stderr: '' };
-    };
-
-    const result = toolObject(
-      await runTool(
-        { mode: 'replace', pattern: '1', replacement: '2', dryRun: false },
-        mockCtx(dir, { rustAnalyzerRunner: runner })
-      )
-    );
-    const output = parseOutput<{
-      applied: boolean;
-      dryRun: boolean;
-      files: unknown[];
-      restored?: number;
-    }>(result);
-
-    expect(output.applied).toBe(true);
-    expect(output.dryRun).toBe(false);
-    expect(output.files).toHaveLength(1);
-    expect(output.restored).toBeUndefined();
-    expect(readFileSync(file, 'utf8')).toBe('let a = 2;\n');
-  });
-
-  it('maps a runner parse error to invalid-pattern and leaves the file untouched', async () => {
-    const original = 'let a = 1;\n';
-    const dir = makeProject({ 'Cargo.toml': CARGO, 'src/lib.rs': original });
-    const file = join(dir, 'src/lib.rs');
-    const runner: RustAnalyzerRunner = async () => ({
-      exitCode: 2,
-      stdout: '',
-      stderr: "can't parse `pattern`, Parse error: Not a valid Rust expression",
-    });
-
-    const result = toolObject(
-      await runTool(
-        { mode: 'replace', pattern: '{{', replacement: 'x' },
-        mockCtx(dir, { rustAnalyzerRunner: runner })
-      )
-    );
-    const output = parseOutput<{ error: string; exitCode: number }>(result);
-
-    expect(output.error).toBe('invalid-pattern');
-    expect(output.exitCode).toBe(2);
-    expect(readFileSync(file, 'utf8')).toBe(original);
-  });
-
-  it('restores even with dryRun false when rust-analyzer fails', async () => {
-    const original = 'let a = 1;\n';
-    const dir = makeProject({ 'Cargo.toml': CARGO, 'src/lib.rs': original });
-    const file = join(dir, 'src/lib.rs');
-    const runner: RustAnalyzerRunner = async () => {
-      // Simulate a partial in-place rewrite before the failure surfaces.
-      writeFileSync(file, 'let a = 1;\nlet partial = 1;\n', 'utf8');
-      return {
-        exitCode: 2,
-        stdout: '',
-        stderr: "can't parse `rule`, Parse error: Not a valid Rust expression",
-      };
-    };
-
-    const result = toolObject(
-      await runTool(
-        { mode: 'replace', pattern: '{{', replacement: 'x', dryRun: false },
-        mockCtx(dir, { rustAnalyzerRunner: runner })
-      )
-    );
-    const output = parseOutput<{ error: string; dryRun: boolean; restored?: number }>(result);
-
-    expect(output.error).toBe('invalid-pattern');
-    expect(output.dryRun).toBe(false);
-    expect(output.restored).toBe(1);
-    expect(readFileSync(file, 'utf8')).toBe(original);
-  });
-
-  it('returns invalid-pattern without spawning when the rule cannot be built', async () => {
-    const dir = makeProject({ 'Cargo.toml': CARGO, 'src/lib.rs': 'let a = 1;\n' });
-    let called = false;
-    const runner: RustAnalyzerRunner = async () => {
-      called = true;
-      return { exitCode: 0, stdout: '', stderr: '' };
-    };
-
-    const result = toolObject(
-      await runTool({ mode: 'replace', pattern: '1' }, mockCtx(dir, { rustAnalyzerRunner: runner }))
-    );
-    const output = parseOutput<{ error: string }>(result);
-
-    expect(output.error).toBe('invalid-pattern');
-    expect(called).toBe(false);
   });
 });
 
@@ -541,49 +438,6 @@ describe('rust_ssr tool — live rust-analyzer', () => {
         { file: 'src/lib.rs', line: 3, text: 'c.set_style(1)' },
         { file: 'src/lib.rs', line: 4, text: 'c.set_style(2)' },
       ]);
-    },
-    240000
-  );
-
-  it.skipIf(!HAS_RUST_ANALYZER)(
-    'dry-run replace leaves the file unchanged',
-    async () => {
-      const dir = copyRealFixture();
-      const file = join(dir, 'src', 'lib.rs');
-      const original = readFileSync(file, 'utf8');
-
-      const result = toolObject(
-        await runTool({ mode: 'replace', pattern: '1 ==>> 2', directory: dir }, mockCtx(dir))
-      );
-      const output = parseOutput<{ dryRun: boolean; applied: boolean; files: unknown[] }>(result);
-
-      expect(output.dryRun).toBe(true);
-      expect(output.applied).toBe(false);
-      expect(output.files).toHaveLength(1);
-      expect(readFileSync(file, 'utf8')).toBe(original);
-    },
-    240000
-  );
-
-  it.skipIf(!HAS_RUST_ANALYZER)(
-    'writes the change when dryRun is false',
-    async () => {
-      const dir = copyRealFixture();
-      const file = join(dir, 'src', 'lib.rs');
-
-      const result = toolObject(
-        await runTool(
-          { mode: 'replace', pattern: '1 ==>> 2', dryRun: false, directory: dir },
-          mockCtx(dir)
-        )
-      );
-      const output = parseOutput<{ dryRun: boolean; applied: boolean }>(result);
-
-      expect(output.dryRun).toBe(false);
-      expect(output.applied).toBe(true);
-      expect(readFileSync(file, 'utf8')).toContain(
-        'pub fn render(c: &mut Canvas) { c.set_style(2); }'
-      );
     },
     240000
   );
