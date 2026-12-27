@@ -31667,7 +31667,7 @@ __export(exports_change_route_path, {
 });
 import { existsSync as existsSync16 } from "fs";
 import { readFile as readFilePromise6, readdir, writeFile as writeFile2 } from "fs/promises";
-import { isAbsolute as isAbsolute5, join as join16, resolve as resolve16 } from "path";
+import { join as join16, resolve as resolve16 } from "path";
 function isRouteAttributeName(name2) {
   return name2 === "Route" || name2.endsWith("\\Route");
 }
@@ -31801,10 +31801,21 @@ async function changeRoutePath(input2, defaultDirectory) {
         error: "oldPath and newPath are identical"
       };
     }
-    const root = resolve16(input2.directory ?? defaultDirectory ?? process.cwd());
+    const context = resolve16(defaultDirectory ?? process.cwd());
+    const inProject = projectFilter(context);
+    const root = resolve16(context, input2.directory ?? ".");
+    if (!inProject(root)) {
+      return {
+        success: false,
+        scanned: 0,
+        changedFiles: 0,
+        changes: [],
+        error: outsideProjectHint(input2.directory ?? root)
+      };
+    }
     let files;
     if (input2.files && input2.files.length > 0) {
-      files = input2.files.map((file2) => isAbsolute5(file2) ? file2 : resolve16(root, file2));
+      files = input2.files.map((file2) => resolve16(root, file2));
     } else {
       const maxFiles = input2.maxFiles ?? DEFAULT_MAX_FILES;
       const scan = await collectPhpFiles(root, maxFiles);
@@ -31818,6 +31829,8 @@ async function changeRoutePath(input2, defaultDirectory) {
     let changedFiles = 0;
     for (const file2 of files) {
       try {
+        if (!inProject(file2))
+          throw new Error(outsideProjectHint(file2));
         if (!existsSync16(file2))
           throw new Error(`File not found: ${file2}`);
         const source = await readFilePromise6(file2, "utf-8");
@@ -31866,6 +31879,7 @@ var init_change_route_path = __esm(() => {
   init_dist();
   init_debug_logger();
   init_php_parser();
+  init_project_boundary();
   z6 = tool.schema;
   SKIP_DIR_NAMES = new Set([".git", "node_modules", "vendor", ".idea"]);
   changeRoutePathTool = tool({
@@ -31873,7 +31887,7 @@ var init_change_route_path = __esm(() => {
     args: {
       oldPath: z6.string().describe("Exact route path to replace, e.g. /api/orders"),
       newPath: z6.string().describe("Replacement route path"),
-      directory: z6.string().optional().describe("Scan root; defaults to the tool context directory"),
+      directory: z6.string().optional().describe("Scan root inside the project; defaults to the tool context directory"),
       files: z6.array(z6.string()).optional().describe("Explicit files (absolute or relative to the scan root) \u2014 skips the scan"),
       maxFiles: z6.number().int().positive().optional().describe(`Maximum PHP files to inspect (default: ${DEFAULT_MAX_FILES})`),
       preview: z6.boolean().optional().default(false).describe("Report changes without writing any file")
@@ -32198,7 +32212,7 @@ __export(exports_rust_ssr, {
   rustSsrTool: () => rustSsrTool,
   createRustSsrTool: () => createRustSsrTool
 });
-import { relative as relative9 } from "path";
+import { relative as relative9, resolve as resolve17 } from "path";
 function toMessage(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
 }
@@ -32224,7 +32238,7 @@ function createRustSsrTool(options = {}) {
       pattern: tool.schema.string().describe('Search pattern, or a full "pattern ==>> replacement" rule'),
       replacement: tool.schema.string().optional().describe('Replacement for replace mode (unless pattern already contains "==>>")'),
       dryRun: tool.schema.boolean().optional().default(true).describe("replace: restore the files afterwards, returning only the diff"),
-      directory: tool.schema.string().optional().describe("Project directory to inspect (defaults to the project directory)."),
+      directory: tool.schema.string().optional().describe("Directory inside the project to inspect (defaults to the project directory)."),
       limit: tool.schema.number().optional().default(100).describe("Maximum search matches to return (default: 100)"),
       timeoutMs: tool.schema.number().optional().describe(`Process timeout in ms (clamped to ${MIN_TIMEOUT_MS}..${MAX_TIMEOUT_MS2})`)
     },
@@ -32251,8 +32265,15 @@ function createRustSsrTool(options = {}) {
           }, { available: false, error: "unavailable" });
         }
         const activeRunner = runner ?? defaultRustAnalyzerRunner;
-        const startDir = args2.directory ?? ctx.directory;
+        const context = ctx.directory ?? process.cwd();
+        const inProject = projectFilter(context);
+        const startDir = resolve17(context, args2.directory ?? ".");
+        const refuse = (path) => finish({ available: true, error: "outside-project", message: outsideProjectHint(path) }, { available: true, error: "outside-project" });
+        if (!inProject(startDir))
+          return refuse(args2.directory ?? startDir);
         const root = findCargoRootFromDir(startDir);
+        if (root && !inProject(root))
+          return refuse(root);
         if (!root) {
           return finish({
             available: true,
@@ -32398,13 +32419,14 @@ var SEARCH_TIMEOUT_MS = 120000, REPLACE_TIMEOUT_MS = 180000, MIN_TIMEOUT_MS = 10
 var init_rust_ssr2 = __esm(() => {
   init_dist();
   init_rust_module();
+  init_project_boundary();
   init_rust_ssr();
   rustSsrTool = createRustSsrTool();
 });
 
 // src/lib/framework/detect.ts
 import { existsSync as existsSync17, statSync as statSync8 } from "fs";
-import { dirname as dirname10, join as join18, resolve as resolve17 } from "path";
+import { dirname as dirname10, join as join18, resolve as resolve18 } from "path";
 function isDirectory3(path) {
   try {
     return statSync8(path).isDirectory();
@@ -32413,7 +32435,7 @@ function isDirectory3(path) {
   }
 }
 function startDir(startPath) {
-  const resolved = resolve17(startPath);
+  const resolved = resolve18(startPath);
   try {
     if (statSync8(resolved).isFile())
       return dirname10(resolved);
@@ -33719,13 +33741,13 @@ var init_scanner = __esm(() => {
 
 // src/lib/twig/resolver.ts
 import { existsSync as existsSync22, readFileSync as readFileSync16, readdirSync as readdirSync7 } from "fs";
-import { isAbsolute as isAbsolute6, join as join20, resolve as resolve18 } from "path";
+import { isAbsolute as isAbsolute5, join as join20, resolve as resolve19 } from "path";
 function isPlainObject6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function toAbsolute(root, value) {
   const stripped = value.replace(/^%kernel\.project_dir%[\\/]?/, "");
-  return isAbsolute6(stripped) ? resolve18(stripped) : resolve18(root, stripped);
+  return isAbsolute5(stripped) ? resolve19(stripped) : resolve19(root, stripped);
 }
 function splitSegments(value) {
   return value.split(/[\\/]+/).filter((segment) => segment.length > 0);
@@ -33911,7 +33933,7 @@ function vendorCandidates(root, segments) {
 function resolveTemplate(name2, loaders, root) {
   const candidates = [];
   const push = (path, kind) => {
-    const resolved = resolve18(path);
+    const resolved = resolve19(path);
     if (candidates.some((candidate) => candidate.path === resolved))
       return;
     candidates.push({ path: resolved, kind, exists: existsSync22(resolved) });
@@ -34041,7 +34063,7 @@ var init_resolver = __esm(() => {
 
 // src/lib/twig/blocks.ts
 import { existsSync as existsSync23, readFileSync as readFileSync17, readdirSync as readdirSync8 } from "fs";
-import { join as join21, relative as relative11, resolve as resolve19 } from "path";
+import { join as join21, relative as relative11, resolve as resolve20 } from "path";
 function normalizeLimit4(value) {
   if (typeof value !== "number" || !Number.isFinite(value))
     return DEFAULT_LIMIT3;
@@ -34072,7 +34094,7 @@ function walkTwigFiles(base, out2, seen, state) {
     }
     if (!entry.isFile() || !entry.name.endsWith(".twig"))
       continue;
-    const resolved = resolve19(full);
+    const resolved = resolve20(full);
     if (seen.has(resolved))
       continue;
     if (out2.length >= MAX_FILES) {
@@ -34435,7 +34457,7 @@ var init_custom_tags = __esm(() => {
 
 // src/lib/shopware/plugins.ts
 import { existsSync as existsSync25, readFileSync as readFileSync19, readdirSync as readdirSync10 } from "fs";
-import { isAbsolute as isAbsolute7, join as join23, resolve as resolve20 } from "path";
+import { isAbsolute as isAbsolute6, join as join23, resolve as resolve21 } from "path";
 function isPlainObject7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -34672,7 +34694,7 @@ function staticPluginResult(root, reason) {
 function resolvePluginPaths(plugins, root) {
   return plugins.map((plugin) => ({
     ...plugin,
-    path: plugin.path && !isAbsolute7(plugin.path) ? resolve20(root, plugin.path) : plugin.path
+    path: plugin.path && !isAbsolute6(plugin.path) ? resolve21(root, plugin.path) : plugin.path
   }));
 }
 async function listPlugins(options) {
@@ -34726,7 +34748,7 @@ var init_plugins = __esm(() => {
 
 // src/lib/shopware/themes.ts
 import { existsSync as existsSync26, readFileSync as readFileSync20, readdirSync as readdirSync11 } from "fs";
-import { dirname as dirname12, join as join24, resolve as resolve21 } from "path";
+import { dirname as dirname12, join as join24, resolve as resolve22 } from "path";
 function isPlainObject8(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -34788,7 +34810,7 @@ function discoverThemeFiles(root) {
     }
     if (!existsSync26(themePath))
       return;
-    const key = resolve21(themePath);
+    const key = resolve22(themePath);
     if (seen.has(key))
       return;
     seen.add(key);
@@ -35002,8 +35024,8 @@ function findPlugin(plugins, name2) {
   return plugins.plugins.find((plugin) => plugin.name.toLowerCase() === needle);
 }
 function pushRoot(roots, path, origin) {
-  const resolved = resolve21(path);
-  if (roots.some((root) => resolve21(root.path) === resolved))
+  const resolved = resolve22(path);
+  if (roots.some((root) => resolve22(root.path) === resolved))
     return;
   roots.push({ path, origin });
 }
@@ -35627,7 +35649,7 @@ var init_twig_blocks = __esm(() => {
 
 // src/lib/shopware/plugin-report.ts
 import { existsSync as existsSync27, readFileSync as readFileSync21, readdirSync as readdirSync12 } from "fs";
-import { join as join25, relative as relative12, resolve as resolve22 } from "path";
+import { join as join25, relative as relative12, resolve as resolve23 } from "path";
 function isPlainObject9(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -35739,7 +35761,7 @@ function readPluginServices(pluginPath) {
       continue;
     }
     for (const service of services) {
-      const absFile = service.file ? resolve22(base, service.file) : base;
+      const absFile = service.file ? resolve23(base, service.file) : base;
       const key = `${service.id}\x00${absFile}`;
       if (seen.has(key))
         continue;
@@ -35873,7 +35895,7 @@ function buildEntityReports(root, pluginPath, limit, acc) {
     const kind = entityKindOf(fileName);
     if (!kind)
       continue;
-    const key = resolve22(file2);
+    const key = resolve23(file2);
     if (seen.has(key))
       continue;
     seen.add(key);
@@ -35907,7 +35929,7 @@ function buildTwigReports(root, pluginPath, limit, acc) {
         acc.truncated.add("twigOverrides");
         break;
       }
-      const key = resolve22(file2);
+      const key = resolve23(file2);
       if (seen.has(key))
         continue;
       seen.add(key);
@@ -36320,7 +36342,7 @@ var init_sw6_plugin = __esm(() => {
 
 // src/lib/shopware/theme-report.ts
 import { existsSync as existsSync28, readFileSync as readFileSync22 } from "fs";
-import { isAbsolute as isAbsolute8, join as join26, relative as relative13, resolve as resolve23 } from "path";
+import { isAbsolute as isAbsolute7, join as join26, relative as relative13, resolve as resolve24 } from "path";
 function isPlainObject10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -36437,7 +36459,7 @@ function collectThemeAssets(list, parentChain, root) {
         const entry = value.trim();
         if (entry.length === 0)
           continue;
-        const abs = resolve23(theme.path, entry);
+        const abs = resolve24(theme.path, entry);
         assets.push({
           theme: theme.name,
           origin,
@@ -36508,7 +36530,7 @@ function normalizeErrorPath(rawPath, root) {
   const cleaned = rawPath.trim().replace(/^\.\//, "");
   if (cleaned.length === 0)
     return "";
-  const abs = isAbsolute8(cleaned) ? cleaned : resolve23(root, cleaned);
+  const abs = isAbsolute7(cleaned) ? cleaned : resolve24(root, cleaned);
   return relPath2(root, abs);
 }
 function nextNonEmpty(lines, start2) {
@@ -37407,7 +37429,7 @@ var exports_trace_decode = {};
 __export(exports_trace_decode, {
   traceDecodeTool: () => traceDecodeTool
 });
-import { resolve as resolve24 } from "path";
+import { resolve as resolve25 } from "path";
 function failure3(error62, hint, available = true) {
   return {
     title: TITLE,
@@ -37469,7 +37491,7 @@ var init_trace_decode = __esm(() => {
       try {
         if (hasPath) {
           const base2 = args2.directory ?? ctx.directory;
-          trace = readTraceFile(resolve24(base2, args2.path));
+          trace = readTraceFile(resolve25(base2, args2.path));
         } else {
           trace = parseTraceText(args2.text);
         }
@@ -38039,7 +38061,7 @@ var init_tmux = __esm(() => {
 
 // src/lib/termlab/width-emulator.ts
 function sleep(ms) {
-  return new Promise((resolve25) => setTimeout(resolve25, ms));
+  return new Promise((resolve26) => setTimeout(resolve26, ms));
 }
 function hasC0Control(grapheme) {
   for (const char of grapheme) {
@@ -38332,7 +38354,7 @@ var exports_term_checksum = {};
 __export(exports_term_checksum, {
   termChecksumTool: () => termChecksumTool
 });
-import { resolve as resolve25 } from "path";
+import { resolve as resolve26 } from "path";
 function failure5(error62, hint, available = true) {
   return {
     title: TITLE3,
@@ -38395,7 +38417,7 @@ var init_term_checksum = __esm(() => {
         let trace;
         try {
           const base = args2.directory ?? ctx.directory;
-          trace = readTraceFile(resolve25(base, args2.path));
+          trace = readTraceFile(resolve26(base, args2.path));
         } catch (err2) {
           return failure5(err2 instanceof Error ? err2.message : String(err2), "The file must be a valid TURBO_TUI_TRACE 1 file.");
         }
@@ -38506,7 +38528,7 @@ function clamp2(value, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
 function sleep2(ms) {
-  return new Promise((resolve26) => setTimeout(resolve26, ms));
+  return new Promise((resolve27) => setTimeout(resolve27, ms));
 }
 function stepAction(step) {
   const actions = [
@@ -38805,7 +38827,7 @@ var exports_trace_replay = {};
 __export(exports_trace_replay, {
   traceReplayTool: () => traceReplayTool
 });
-import { resolve as resolve26 } from "path";
+import { resolve as resolve27 } from "path";
 function failure7(error62, hint, available = true) {
   return {
     title: TITLE5,
@@ -38819,7 +38841,7 @@ function clamp3(value, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
 function sleep3(ms) {
-  return new Promise((resolve27) => setTimeout(resolve27, ms));
+  return new Promise((resolve28) => setTimeout(resolve28, ms));
 }
 function hexOf2(bytes) {
   let out2 = "";
@@ -38931,7 +38953,7 @@ var init_trace_replay = __esm(() => {
       try {
         if (hasPath) {
           const base = args2.directory ?? ctx.directory;
-          trace = readTraceFile(resolve26(base, args2.path));
+          trace = readTraceFile(resolve27(base, args2.path));
         } else {
           trace = parseTraceText(args2.text);
         }
@@ -39121,7 +39143,7 @@ var exports_cell_history = {};
 __export(exports_cell_history, {
   cellHistoryTool: () => cellHistoryTool
 });
-import { resolve as resolve27 } from "path";
+import { resolve as resolve28 } from "path";
 function failure8(error62, hint) {
   return {
     title: TITLE6,
@@ -39397,7 +39419,7 @@ var init_cell_history = __esm(() => {
       try {
         if (hasPath) {
           const base = args2.directory ?? ctx.directory;
-          trace = readTraceFile(resolve27(base, args2.path));
+          trace = readTraceFile(resolve28(base, args2.path));
         } else {
           trace = parseTraceText(args2.text);
         }
@@ -40543,7 +40565,7 @@ var init_png = __esm(() => {
 
 // src/lib/imagelab/tool-support.ts
 import { closeSync, constants, fstatSync, openSync, readSync } from "fs";
-import { extname as extname3, resolve as resolve28 } from "path";
+import { extname as extname3, resolve as resolve29 } from "path";
 function readFileLimited(path, maxBytes, label) {
   let fd;
   try {
@@ -40583,10 +40605,10 @@ function resolveBase(directory, ctxDirectory) {
   return directory ?? ctxDirectory ?? process.cwd();
 }
 function resolveToolPath(base, path) {
-  return resolve28(base, path);
+  return resolve29(base, path);
 }
 function defaultOutputPath(base, input2, suffix) {
-  const resolved = resolve28(base, input2);
+  const resolved = resolve29(base, input2);
   const ext = extname3(resolved);
   const stem = ext ? resolved.slice(0, resolved.length - ext.length) : resolved;
   return `${stem}${suffix}.png`;
@@ -44597,7 +44619,7 @@ var require_compile = __commonJS((exports) => {
     const schOrFunc = root.refs[ref];
     if (schOrFunc)
       return schOrFunc;
-    let _sch = resolve31.call(this, root, ref);
+    let _sch = resolve32.call(this, root, ref);
     if (_sch === undefined) {
       const schema = (_a3 = root.localRefs) === null || _a3 === undefined ? undefined : _a3[ref];
       const { schemaId } = this.opts;
@@ -44624,7 +44646,7 @@ var require_compile = __commonJS((exports) => {
   function sameSchemaEnv(s1, s2) {
     return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
   }
-  function resolve31(root, ref) {
+  function resolve32(root, ref) {
     let sch;
     while (typeof (sch = this.refs[ref]) == "string")
       ref = sch;
@@ -45460,7 +45482,7 @@ var require_fast_uri = __commonJS((exports, module2) => {
     }
     return uri;
   }
-  function resolve31(baseURI, relativeURI, options) {
+  function resolve32(baseURI, relativeURI, options) {
     const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
     const {
       parsed: baseParsed,
@@ -45851,7 +45873,7 @@ var require_fast_uri = __commonJS((exports, module2) => {
   var fastUri = {
     SCHEMES,
     normalize,
-    resolve: resolve31,
+    resolve: resolve32,
     resolveComponent,
     equal,
     serialize,
@@ -51388,7 +51410,7 @@ var require_compile2 = __commonJS((exports) => {
     const schOrFunc = root.refs[ref];
     if (schOrFunc)
       return schOrFunc;
-    let _sch = resolve31.call(this, root, ref);
+    let _sch = resolve32.call(this, root, ref);
     if (_sch === undefined) {
       const schema = (_a3 = root.localRefs) === null || _a3 === undefined ? undefined : _a3[ref];
       const { schemaId } = this.opts;
@@ -51415,7 +51437,7 @@ var require_compile2 = __commonJS((exports) => {
   function sameSchemaEnv(s1, s2) {
     return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
   }
-  function resolve31(root, ref) {
+  function resolve32(root, ref) {
     let sch;
     while (typeof (sch = this.refs[ref]) == "string")
       ref = sch;
@@ -55152,12 +55174,12 @@ class StdioServerTransport {
 
 // src/mcp/args.ts
 import { accessSync, constants as constants2, statSync as statSync9 } from "fs";
-import { resolve as resolve30 } from "path";
+import { resolve as resolve31 } from "path";
 
 // src/lib/modules/registry.ts
 init_detect2();
 init_config();
-import { resolve as resolve29 } from "path";
+import { resolve as resolve30 } from "path";
 
 // src/modules/core.ts
 var coreModule = {
@@ -55456,7 +55478,7 @@ function projectRoots2(input2) {
   for (const candidate of [input2.directory, input2.worktree]) {
     if (!candidate)
       continue;
-    const resolved = resolve29(candidate);
+    const resolved = resolve30(candidate);
     if (!roots.includes(resolved))
       roots.push(resolved);
   }
@@ -55671,7 +55693,7 @@ function assertRoot(value, cwd = process.cwd(), fs2 = realRootFs) {
     throw new UsageError(`--root is required: the server must own the project directory it reports on.
 ` + "Pass it explicitly, e.g. --root /path/to/project.");
   }
-  const absolute = resolve30(cwd, value);
+  const absolute = resolve31(cwd, value);
   try {
     if (!fs2.statSync(absolute).isDirectory()) {
       throw new UsageError(`--root ${absolute} is not a directory.`);
@@ -56297,7 +56319,7 @@ class Protocol {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1000;
-        await new Promise((resolve31) => setTimeout(resolve31, pollInterval));
+        await new Promise((resolve32) => setTimeout(resolve32, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -56309,7 +56331,7 @@ class Protocol {
   }
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve31, reject) => {
+    return new Promise((resolve32, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -56387,7 +56409,7 @@ class Protocol {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve31(parseResult.data);
+            resolve32(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -56578,12 +56600,12 @@ class Protocol {
         interval = task.pollInterval;
       }
     } catch {}
-    return new Promise((resolve31, reject) => {
+    return new Promise((resolve32, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve31, interval);
+      const timeoutId = setTimeout(resolve32, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));

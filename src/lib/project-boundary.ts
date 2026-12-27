@@ -2,8 +2,8 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 /**
- * Keeps the LSP tools inside the project: every file they open or write is
- * checked here by its real location, so links count as their target.
+ * Keeps tools inside the project: the paths they are given are checked here by
+ * their real location, so links count as their target.
  *
  * The project is the context directory, the checkout around it, that
  * repository's worktrees and the folders the user lists in their own config.
