@@ -75,7 +75,7 @@ The oracle is tmux only — an independent VT implementation, not the user's ter
 Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, images always written to files — context gets numbers/paths/palettes only. Independent of `termlab` and `core`; opt-in via `"modules": ["imagelab"]` unless golden PNG snapshots are auto-detected. Details: `docs/imagelab.md`.
 
 ### Rust (1 tool)
-- `rust_ssr` — type-aware structural search/replace via `rust-analyzer search` / `rust-analyzer ssr`, from the nearest Cargo project. `mode: search` returns compact `path:line` matches (the CLI prints text only, so matches are mapped back to the workspace); `mode: replace` snapshots `.rs` files, restores them after a default `dryRun` and returns a per-file `+/−` diff summary. Parse/resolve/panic failures map to `invalid-pattern`, `unresolved-pattern`, `no-project`, `internal-error`; returns `available:false` without rust-analyzer
+- `rust_ssr` — type-aware structural search via `rust-analyzer search`, from the nearest Cargo project; returns compact `path:line` matches. Runs `cargo check` with the project's build scripts (writes `target/`), so trusted projects only. `mode: replace` is disabled: a dry run could leave files changed. Failures map to `invalid-pattern`, `unresolved-pattern`, `no-project`, `internal-error`; returns `available:false` without rust-analyzer
 
 ### AST / Refactoring (4 tools)
 - `extract_method` — extract complete statements into a new method. Rejects partial statements, return/yield/goto, escaping break/continue, static `$this`, and values that escape

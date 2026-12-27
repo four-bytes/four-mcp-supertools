@@ -198,7 +198,7 @@ All three call `bin/console` (`debug:container` / `debug:event-dispatcher` /
 
 | Tool           | Description                                                                                              |
 | -------------- | -------------------------------------------------------------------------------------------------------- |
-| **`rust_ssr`** | Type-aware structural search/replace via rust-analyzer: `path:line` matches, dry-run diff summary         |
+| **`rust_ssr`** | Type-aware structural search via rust-analyzer: `path:line` matches (replace is disabled)                  |
 
 ### AST / Refactoring (4)
 
@@ -886,8 +886,7 @@ tree-sitter.
 
 ### `rust_ssr`
 
-Type-aware structural search and replace for Rust via `rust-analyzer`, the Rust
-counterpart to `batch_edit`. Runs in the nearest Cargo project (`Cargo.toml` at or
+Type-aware structural search for Rust via `rust-analyzer`. Runs in the nearest Cargo project (`Cargo.toml` at or
 above `directory`) and returns compact references only, never file contents.
 `directory` and the Cargo root must lie inside the project (same limit as the LSP tools). Which files
 rust-analyzer loads from there is decided by the Cargo project.
@@ -897,19 +896,19 @@ rust-analyzer loads from there is decided by the Cargo project.
   workspace: `path:line` plus the first line of the match (max 120 chars).
   Location mapping is best-effort — identical snippets map to their successive
   occurrences and `unlocated` counts anything that cannot be mapped.
-- `mode: "replace"` runs `rust-analyzer ssr '<pattern> ==>> <replacement>'`.
-  `dryRun` defaults to `true`: every `.rs` file is snapshotted (skipping `target/`,
-  dot-directories, `node_modules` and `vendor`; capped at 64 MB of Rust source),
-  rust-analyzer writes in place, the tool reports a per-file `+/−` diff summary and
-  then restores every file. Set `dryRun: false` to keep the rewrite.
+- `mode: "replace"` is disabled and starts nothing: a dry run could leave files
+  changed.
+- The search runs `cargo check`, including the project's build scripts: `target/`
+  is written and a missing `Cargo.lock` may be created. Use it on trusted
+  projects only.
 - Invalid patterns, unresolved paths, a missing Cargo project and rust-analyzer
   panics map to `invalid-pattern`, `unresolved-pattern`, `no-project` and
-  `internal-error`; a failed run restores the snapshot, with or without `dryRun`.
+  `internal-error`.
 - Requires `rust-analyzer` (`rustup component add rust-analyzer`); without it the
   tool returns `available: false`. Tests that need the binary skip when it is
   missing.
 
-Verified read-only against two real consumers:
+Checked against two real consumers:
 
 ```jsonc
 // ~/four-turbo-tui — every set_style call site
@@ -930,11 +929,8 @@ Verified read-only against two real consumers:
 **Parameters:**
 
 - `mode` (`search` | `replace`, optional) — Default `search`
-- `pattern` (string) — Search pattern, or a full `pattern ==>> replacement` rule
-- `replacement` (string, optional) — Replace side; required for `replace` unless
-  `pattern` already contains `==>>`
-- `dryRun` (boolean, optional) — Replace only; `true` restores the files and
-  returns the diff summary (default `true`)
+- `pattern` (string) — Search pattern
+- `replacement`, `dryRun` (optional) — Unused while `replace` is disabled
 - `directory` (string, optional) — Start of the Cargo project lookup; defaults to
   the tool context directory
 - `limit` (number, optional) — Max search matches, default `100`
