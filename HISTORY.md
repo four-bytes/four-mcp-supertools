@@ -4,6 +4,13 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Diagnostics after writing (#142)
+
+- `smart_edit`, `smart_patch`, `batch_edit`, `batch_patch` and `append_file` append the errors of the
+  written files, when a language server for them is installed and the `lsp` module is not excluded.
+- A held answer is reported as `unconfirmed`, also by `lsp_diagnostics`.
+
+
 ### Changed
 - `rust_ssr`: `mode: replace` is disabled, a dry run could leave files changed; `search` stays and its description says that it runs `cargo check` with the project's build scripts (#188).
 - `change_route_path` and `rust_ssr` check their path arguments like the LSP tools do: directories, listed files and the Cargo root must be inside the project (worktrees and `lsp.allowedFolders` included); a relative `directory` resolves against the session directory (#186).

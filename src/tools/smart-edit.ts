@@ -4,6 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { basename } from 'node:path';
+import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /**
@@ -134,7 +135,7 @@ export const smartEditTool = tool({
       .describe('If false (default), error when >1 match found. If true, replace all matches.'),
   },
 
-  async execute(args, _ctx) {
+  async execute(args, ctx) {
     const { file_path, old_string, new_string, allow_multiple } = args;
 
     if (!old_string) throw new Error('old_string must be a non-empty string');
@@ -229,7 +230,7 @@ export const smartEditTool = tool({
 
     return {
       title: `Updated ${basename(file_path)}`,
-      output: diffOutput,
+      output: diffOutput + (await diagnosticsAfterWrite([file_path], ctx)),
       metadata: {
         changed: true,
         line: firstMatchLine,

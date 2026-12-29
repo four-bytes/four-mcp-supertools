@@ -17,7 +17,7 @@ import type { Diagnostic, LspClient } from './lsp-client';
  * late pass about the text before taken for the new one. A server that only
  * answers when asked (pull) never confirms a clean file: it ends as `timeout`.
  */
-export type CheckState = 'checked' | 'indexing' | 'timeout' | 'unavailable';
+export type CheckState = 'checked' | 'unconfirmed' | 'indexing' | 'timeout' | 'unavailable';
 
 export interface ChangedDocument {
   uri: string;
@@ -50,6 +50,8 @@ export interface CollectOptions {
   /** How long an answer has to stand unchanged, for servers that report in passes. */
   settleMs?: number;
   maxOthers?: number;
+  /** Stops the waiting: the files then carry what had arrived. */
+  signal?: AbortSignal;
 }
 
 const DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
@@ -77,7 +79,8 @@ async function answer(
   uri: string,
   version: number,
   deadline: number,
-  settleMs: number
+  settleMs: number,
+  signal?: AbortSignal
 ): Promise<DocumentCheck> {
   let pulled: Diagnostic[] = [];
   let pulling = false;
@@ -86,7 +89,7 @@ async function answer(
   let since = 0;
   let latest: Diagnostic[] = [];
 
-  while (now() < deadline) {
+  while (now() < deadline && !signal?.aborted) {
     if (!client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
     // Not awaited: a request that hangs must not stop the reading of pushes.
     if (hasPull(client) && !pulling && now() >= nextPull) {
@@ -120,16 +123,20 @@ async function answer(
     }
     await Bun.sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
   }
-  if (!latest.length && client.documentVersion(uri) === version)
+  let held = false;
+  if (!latest.length && client.documentVersion(uri) === version) {
     latest = client.heldDiagnostics(uri);
-  return { uri, state: client.busy ? 'indexing' : 'timeout', diagnostics: latest };
+    held = latest.length > 0;
+  }
+  const state = client.busy ? 'indexing' : held ? 'unconfirmed' : 'timeout';
+  return { uri, state, diagnostics: latest };
 }
 
 export async function collectDiagnostics(
   changed: ChangedDocument[],
   options: CollectOptions = {}
 ): Promise<Collected> {
-  const { timeoutMs, settleMs, maxOthers } = { ...DEFAULTS, ...options };
+  const { timeoutMs, settleMs, maxOthers, signal } = { ...DEFAULTS, ...options };
   const deadline = now() + timeoutMs;
 
   // Every file first, and then each is read as soon as its own server has it:
@@ -148,7 +155,7 @@ export async function collectDiagnostics(
       if (!client || !client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
       // Still in its handshake when the time was up.
       if (version === undefined) return { uri, state: 'indexing', diagnostics: [] };
-      return answer(client, uri, version, deadline, settleMs);
+      return answer(client, uri, version, deadline, settleMs, signal);
     })
   );
 

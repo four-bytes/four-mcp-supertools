@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
+import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 import { readFile, writeFile } from 'node:fs/promises';
 
@@ -21,7 +22,7 @@ export const appendFileTool = tool({
       ),
   },
 
-  async execute(args, _ctx) {
+  async execute(args, ctx) {
     logDebugEvent('append_file.start', { file_path: args.file_path, mode: args.mode });
 
     try {
@@ -80,7 +81,8 @@ export const appendFileTool = tool({
       const lineCount = newContent.split('\n').length;
 
       logDebugEvent('append_file.done', { file_path: args.file_path, lines: lineCount });
-      return `Appended to ${args.file_path} (${mode} mode, ${lineCount} lines total)`;
+      const done = `Appended to ${args.file_path} (${mode} mode, ${lineCount} lines total)`;
+      return done + (await diagnosticsAfterWrite([args.file_path], ctx));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logDebugEvent('append_file.error', { error: msg });

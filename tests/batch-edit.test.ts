@@ -24,6 +24,8 @@ describe('batch_edit tool', () => {
   beforeEach(() => {
     testDir = join(tmpdir(), `supertools-batchedit-${Date.now()}`);
     mkdirSync(testDir, { recursive: true });
+    // these tests are about the edit: no real language server
+    writeFileSync(join(testDir, '.supertools.json'), '{"modules":{"exclude":["lsp"]}}');
     ctx = mockCtx(testDir);
   });
 

@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+//
+// #142 part 2 — writing tools report what the language server says afterwards.
+
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { LspClient } from '../src/lib/lsp-client';
+import { diagnosticsAfterWrite, renderDiagnostics } from '../src/lib/write-diagnostics';
+
+const root = mkdtempSync(join(tmpdir(), 'write-diag-'));
+const file = join(root, 'a.ts');
+writeFileSync(file, 'x', 'utf-8');
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const error = (message: string) => ({
+  range: { start: { line: 1, character: 2 }, end: { line: 1, character: 3 } },
+  severity: 1 as const,
+  message,
+});
+
+const client = {
+  isRunning: true,
+  busy: false,
+  capabilities: {},
+  openDocument: async () => 1,
+  documentVersion: () => 1,
+  currentDiagnostics: () => [error('broken')],
+  heldDiagnostics: () => [],
+  diagnosedUris: () => [],
+} as unknown as LspClient;
+
+const registry = (found: boolean) => ({
+  resolveServer: () => (found ? { client, languageId: 'typescript' } : null),
+});
+
+describe('diagnosticsAfterWrite', () => {
+  test('lists the errors of a written file', async () => {
+    const text = await diagnosticsAfterWrite([file], { directory: root }, registry(true));
+    expect(text).toContain('a.ts: 1 error\n    2:3 broken');
+  });
+
+  test('says nothing without a server, a project or after an abort', async () => {
+    const aborted = AbortSignal.abort();
+    expect(await diagnosticsAfterWrite([file], { directory: root }, registry(false))).toBe('');
+    expect(await diagnosticsAfterWrite([file], {}, registry(true))).toBe('');
+    expect(
+      await diagnosticsAfterWrite([file], { directory: root, abort: aborted }, registry(true))
+    ).toBe('');
+  });
+
+  test('keeps files outside the project away from the servers', async () => {
+    const outside = join(tmpdir(), 'elsewhere.ts');
+    expect(await diagnosticsAfterWrite([outside], { directory: root }, registry(true))).toBe('');
+  });
+
+  test('never reads an unchecked file as clean', () => {
+    const uri = `file://${file}`;
+    const text = renderDiagnostics(
+      { files: [{ uri, state: 'indexing', diagnostics: [] }], others: [], othersOmitted: 0 },
+      root
+    );
+    expect(text).toContain('a.ts: still indexing, not checked');
+    expect(text).not.toContain('no errors');
+  });
+});
