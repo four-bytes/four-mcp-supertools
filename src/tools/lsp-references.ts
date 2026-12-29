@@ -126,7 +126,7 @@ const lspReferencesDefinition = tool({
           count: 0,
           references: [],
           truncated: false,
-          hint: `LSP server "${config.command[0]}" is not installed.`,
+          hint: `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(absPath, baseDir) ?? 'is not installed'}.`,
         } satisfies LspReferencesOutput),
         metadata: { file_path, line, character, available: false },
       };

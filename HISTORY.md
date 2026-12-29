@@ -13,6 +13,11 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 - The notice knows the failure markers of cargo, Deno, PHPUnit, Bun, Vitest and Jest, and says
   that nothing had failed only for Go.
 
+### LSP: ask only what a server offers, start a broken one once (#144)
+
+- A request the server does not advertise is refused with "does not support …".
+- A server that fails to start is not spawned again until a restart; tools say so.
+
 
 ### Changed
 - `rust_ssr`: `mode: replace` is disabled, a dry run could leave files changed; `search` stays and its description says that it runs `cargo check` with the project's build scripts (#188).

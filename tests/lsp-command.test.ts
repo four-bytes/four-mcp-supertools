@@ -47,7 +47,7 @@ process.stdin.on('data', (chunk) => {
     buffer = buffer.slice(start + length);
     const answer = (result) => send({ jsonrpc: '2.0', id: msg.id, result });
     if (!msg.method) fs.appendFileSync(${JSON.stringify(log)}, 'applied:' + msg.result.applied + '\\n');
-    else if (msg.method === 'initialize') answer({ capabilities: {} });
+    else if (msg.method === 'initialize') answer({ capabilities: { codeActionProvider: true, executeCommandProvider: {} } });
     else if (msg.method === 'textDocument/codeAction') {
       answer(['hang', 'run own'].map((command) => ({ title: command, command })));
     } else if (msg.method === 'workspace/executeCommand') {

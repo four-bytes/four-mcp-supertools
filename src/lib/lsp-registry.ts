@@ -231,9 +231,14 @@ export function applyServerOverrides(
 // LspRegistry
 // ────────────────────────────────────────────────────────────────
 
+const poolKey = (filePath: string, config: ServerConfig): string =>
+  `${config.id ?? config.command.join(' ')}::${resolveProjectRoot(filePath, config)}`;
+
 export class LspRegistry {
   private baseConfigs: ServerConfig[];
   private clients = new Map<string, PooledClient>();
+  /** Servers that did not start, by pool key: not spawned again until a reload. */
+  private broken = new Set<string>();
   private defaultIdleTimeoutMs: number;
 
   constructor(configs: ServerConfig[] = DEFAULT_SERVERS, options: LspRegistryOptions = {}) {
@@ -261,6 +266,14 @@ export class LspRegistry {
     return selectServerConfig(filePath, this.runtimeFor(filePath, configRoot).configs);
   }
 
+  /** How to word "no client" for a configured server. */
+  whyUnavailable(filePath: string, configRoot?: string): string {
+    const config = this.findConfig(filePath, configRoot);
+    return config && this.broken.has(poolKey(filePath, config))
+      ? 'failed to start and is not tried again until a restart'
+      : 'is not installed';
+  }
+
   /**
    * Resolve (and lazily start) the pooled client for a file.
    * The key is (server, canonical project root); the idle timer is reset on use.
@@ -283,7 +296,8 @@ export class LspRegistry {
 
     const root = resolveProjectRoot(filePath, config);
     const serverId = config.id ?? config.command.join(' ');
-    const key = `${serverId}::${root}`;
+    const key = poolKey(filePath, config);
+    if (this.broken.has(key)) return null;
 
     // resolveServer is synchronous end-to-end: there is no await between the
     // pool lookup and the set, so concurrent callers cannot double-spawn.
@@ -303,7 +317,13 @@ export class LspRegistry {
 
     const client = new LspClient();
     client.spawn(config.command, { rootUri: pathToFileURL(root).href });
-    if (!client.isRunning) return null;
+    if (!client.isRunning) {
+      this.broken.add(key);
+      return null;
+    }
+    void client.started().then((ok) => {
+      if (!ok) this.broken.add(key);
+    });
 
     const entry: PooledClient = {
       client,
@@ -379,6 +399,7 @@ export class LspRegistry {
   async shutdownAll(): Promise<void> {
     const entries = Array.from(this.clients.values());
     this.clients.clear();
+    this.broken.clear();
     const promises = entries.map((entry) => {
       this.clearTimer(entry);
       return entry.client.shutdown().catch(() => {

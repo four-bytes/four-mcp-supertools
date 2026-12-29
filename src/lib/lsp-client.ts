@@ -230,6 +230,7 @@ export class LspClient {
   /** A publish held back as possibly old: shown when nothing else comes, never as checked. */
   private held = new Map<string, Diagnostic[]>();
   private progress = new Set<number | string>();
+  private handshakeFailed = false;
 
   /** Spawn the LSP server process. */
   spawn(serverCommand: string[], opts?: { env?: Record<string, string>; rootUri?: string }): void {
@@ -248,6 +249,7 @@ export class LspClient {
 
       this.readLoopRunning = false;
       this.shutdownRequested = false;
+      this.handshakeFailed = false;
       logDebugEvent('lsp.spawn.ok', { command: serverCommand[0], pid: this.proc.pid });
       this.serverCapabilities = null;
 
@@ -278,6 +280,30 @@ export class LspClient {
   private async _ensureInitialized(): Promise<void> {
     // The handshake is shared: an aborted caller stops waiting, it goes on.
     if (this._initPromise) await abortable(this._initPromise, currentSignal());
+  }
+
+  /**
+   * False when the handshake failed, so the server is of no use. A server that
+   * is shut down while starting does not count.
+   */
+  started(): Promise<boolean> {
+    return (this._initPromise ?? Promise.resolve()).then(
+      () => !this.handshakeFailed,
+      () => this.shutdownRequested
+    );
+  }
+
+  /** Only what the server advertises is asked for; nothing is known before the handshake. */
+  private requireCapability(provider: string, what: string): void {
+    if (this.serverCapabilities && !this.serverCapabilities[provider])
+      throw new Error(`The language server does not support ${what}.`);
+  }
+
+  /** `options.flag` of an advertised provider; true while capabilities are unknown. */
+  private offers(provider: string, flag: string): boolean {
+    if (!this.serverCapabilities) return true;
+    const value = this.serverCapabilities[provider] as Record<string, unknown> | undefined;
+    return Boolean(value?.[flag]);
   }
 
   /** Public handshake barrier — capabilities are populated once this resolves. */
@@ -349,6 +375,7 @@ export class LspClient {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('lsp.initialize.error', { rootUri, error: msg });
+      this.handshakeFailed = !this.shutdownRequested;
       return {};
     }
   }
@@ -446,6 +473,7 @@ export class LspClient {
   ): Promise<HoverResult | null> {
     if (!this.proc) return null;
     await this._ensureInitialized();
+    this.requireCapability('hoverProvider', 'hover');
 
     try {
       const result = await this.request<{ contents: unknown; range?: LspRange }>(
@@ -487,6 +515,7 @@ export class LspClient {
   ): Promise<ReferenceResult> {
     if (!this.proc) return [];
     await this._ensureInitialized();
+    this.requireCapability('referencesProvider', 'finding references');
 
     try {
       const result = await this.request<Array<{ uri: string; range: LspRange }>>(
@@ -518,6 +547,8 @@ export class LspClient {
   ): Promise<PrepareRenameResult | null> {
     if (!this.proc) return null;
     await this._ensureInitialized();
+    this.requireCapability('renameProvider', 'rename');
+    if (!this.offers('renameProvider', 'prepareProvider')) return { defaultBehavior: true };
 
     try {
       const result = await this.request<unknown>(
@@ -567,6 +598,7 @@ export class LspClient {
       throw new Error('LSP server not running');
     }
     await this._ensureInitialized();
+    this.requireCapability('renameProvider', 'rename');
 
     const result = await this.request<LspWorkspaceEdit | null>(
       'textDocument/rename',
@@ -589,6 +621,7 @@ export class LspClient {
   ): Promise<LspCodeAction[]> {
     if (!this.proc) return [];
     await this._ensureInitialized();
+    this.requireCapability('codeActionProvider', 'code actions');
 
     try {
       const result = await this.request<unknown>(
@@ -617,6 +650,7 @@ export class LspClient {
   async resolveCodeAction(action: LspCodeAction, timeout = 10000): Promise<LspCodeAction | null> {
     if (!this.proc) return null;
     await this._ensureInitialized();
+    if (!this.offers('codeActionProvider', 'resolveProvider')) return null;
 
     try {
       const result = await this.request<unknown>('codeAction/resolve', action, timeout);
@@ -638,6 +672,7 @@ export class LspClient {
   ): Promise<LspWorkspaceEdit[]> {
     if (!this.proc) throw new Error('LSP server not running');
     await this._ensureInitialized();
+    this.requireCapability('executeCommandProvider', 'commands');
     return this.commands.run(
       () => {
         const id = this.nextId;
@@ -768,6 +803,7 @@ export class LspClient {
   async documentSymbol(uri: string, timeout = 10000): Promise<unknown[]> {
     if (!this.proc) return [];
     await this._ensureInitialized();
+    this.requireCapability('documentSymbolProvider', 'document symbols');
 
     try {
       const result = await this.request<unknown[]>(
