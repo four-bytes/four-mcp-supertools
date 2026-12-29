@@ -4,6 +4,15 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- MCP server: a call with an argument the tool does not declare is refused before anything runs and
+  names the right one (#190). Until now it was dropped and the call ran without it.
+
+### Gate: a stopped step leaves nothing running (#184)
+
+- A step runs in its own process group; on the time limit the whole group is stopped.
+- The notice knows the failure markers of cargo, Deno, PHPUnit, Bun, Vitest and Jest, and says
+  that nothing had failed only for Go.
+
 ### LSP: ask only what a server offers, start a broken one once (#144)
 
 - A request the server does not advertise is refused with "does not support …".
