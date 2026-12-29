@@ -252,7 +252,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
 
   const definition = tool({
     description:
-      'Get diagnostics (errors/warnings/information/hints) for a file or the workspace from the running language server (rust-analyzer, tsserver, gopls, …). Returns compact entries: path:line:col severity code message. Filterable by minimum severity, capped by max_results, with counts per severity.',
+      'Get diagnostics (errors/warnings/information/hints) for a file or the workspace from the running language server (rust-analyzer, tsserver, gopls, …). Returns compact entries: path:line:col severity code message. Filterable by minimum severity, capped by limit, with counts per severity.',
 
     args: {
       file_path: tool.schema
@@ -273,14 +273,14 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         .describe(
           'Minimum severity to include: error (default), warning, information, hint/all — numeric 1–4 accepted'
         ),
-      max_results: tool.schema
+      limit: tool.schema
         .number()
         .optional()
         .describe('Maximum number of diagnostics to return (default: 100, max: 1000)'),
-      timeout_ms: tool.schema
+      timeout_s: tool.schema
         .number()
         .optional()
-        .describe('How long to wait for the language server (default: 10000, clamped 1000–120000)'),
+        .describe('Seconds to wait for the language server (default: 10, clamped 1–120)'),
       directory: tool.schema
         .string()
         .optional()
@@ -298,8 +298,9 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       const workspace = args.workspace === true;
       const scope: 'file' | 'workspace' = workspace ? 'workspace' : 'file';
       const severityFilter = parseSeverityFilter(args.severity);
-      const maxResults = clamp(args.max_results ?? DEFAULT_MAX_RESULTS, 1, MAX_RESULTS_LIMIT);
-      const timeoutMs = clamp(args.timeout_ms ?? DEFAULT_TIMEOUT_MS, 1000, MAX_TIMEOUT_MS);
+      const maxResults = clamp(args.limit ?? DEFAULT_MAX_RESULTS, 1, MAX_RESULTS_LIMIT);
+      const timeoutMs =
+        clamp(args.timeout_s ?? DEFAULT_TIMEOUT_MS / 1000, 1, MAX_TIMEOUT_MS / 1000) * 1000;
 
       const fileInput = args.file_path?.trim();
       if (!workspace && !fileInput) {
@@ -521,7 +522,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       if (fallbackHint) hintParts.push(fallbackHint);
       if (truncated) {
         hintParts.push(
-          `Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise max_results for the rest.`
+          `Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise limit for the rest.`
         );
       } else if (filtered.length === 0) {
         hintParts.push(

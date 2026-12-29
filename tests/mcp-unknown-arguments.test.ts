@@ -29,7 +29,7 @@ describe('unknown arguments', () => {
   test.each([
     ['smart_edit', 'filePath', 'file_path'],
     ['smart_edit', 'path', 'file_path'],
-    ['rename_symbol', 'file_path', 'filePath'],
+    ['rename_symbol', 'filePath', 'file_path'],
   ])('%s names the argument meant by %s', async (name, sent, meant) => {
     const definition = (await all()).find(([toolName]) => toolName === name)![1];
     expect(() => parseToolInput(definition, { [sent]: 'x' })).toThrow(

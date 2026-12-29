@@ -149,7 +149,7 @@ describe('lsp_code_action — list mode', () => {
       { title: 'Stub methods for interface Foo', kind: 'quickfix' },
     ]);
 
-    const text = output(await execute(toolFor(client), { filePath, line: 1 }));
+    const text = output(await execute(toolFor(client), { file_path: filePath, line: 1 }));
     const lines = text.split('\n');
 
     expect(lines).toHaveLength(3);
@@ -160,19 +160,19 @@ describe('lsp_code_action — list mode', () => {
   });
 
   it('reports an empty result', async () => {
-    const text = output(await execute(toolFor(new FakeClient([])), { filePath }));
+    const text = output(await execute(toolFor(new FakeClient([])), { file_path: filePath }));
     expect(text).toContain('No code actions available');
   });
 
   it('opens the document before asking for actions', async () => {
     const client = new FakeClient([]);
-    await execute(toolFor(client), { filePath });
+    await execute(toolFor(client), { file_path: filePath });
     expect(client.opened).toEqual([pathToFileURL(filePath).href]);
   });
 
   it('sends an empty diagnostics context by default', async () => {
     const client = new FakeClient([]);
-    await execute(toolFor(client), { filePath, line: 1 });
+    await execute(toolFor(client), { file_path: filePath, line: 1 });
     expect(client.contexts).toHaveLength(1);
     expect(client.contexts[0].diagnostics).toEqual([]);
   });
@@ -190,7 +190,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'refactor.extract.function',
         line: 1,
@@ -208,7 +208,7 @@ describe('lsp_code_action — apply mode', () => {
       { title: 'Extract function', kind: 'refactor.extract.function', edit: insertEdit('// x\n') },
     ]);
 
-    const payload = parse(await execute(toolFor(client), { filePath, mode: 'apply', index: 1 }));
+    const payload = parse(await execute(toolFor(client), { file_path: filePath, mode: 'apply', index: 1 }));
 
     expect(payload.applied).toBe(true);
     expect(readFileSync(filePath, 'utf-8').startsWith('// x\n')).toBe(true);
@@ -226,7 +226,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'refactor.extract.function',
         dryRun: true,
@@ -251,7 +251,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'source.organizeImports',
       })
@@ -279,7 +279,7 @@ describe('lsp_code_action — apply mode', () => {
     );
 
     const payload = parse(
-      await execute(toolFor(client), { filePath, mode: 'apply', kind: 'quickfix' })
+      await execute(toolFor(client), { file_path: filePath, mode: 'apply', kind: 'quickfix' })
     );
 
     expect(payload.commandExecuted).toBe(true);
@@ -302,7 +302,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'quickfix',
         dryRun: true,
@@ -323,7 +323,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'refactor.inline',
       })
@@ -342,7 +342,7 @@ describe('lsp_code_action — apply mode', () => {
     ]);
 
     const payload = parse(
-      await execute(toolFor(client), { filePath, mode: 'apply', kind: 'quickfix' })
+      await execute(toolFor(client), { file_path: filePath, mode: 'apply', kind: 'quickfix' })
     );
 
     expect(payload.applied).toBe(false);
@@ -352,7 +352,7 @@ describe('lsp_code_action — apply mode', () => {
   it('requires a selector', async () => {
     const client = new FakeClient([{ title: 'One', kind: 'quickfix' }]);
 
-    const payload = parse(await execute(toolFor(client), { filePath, mode: 'apply' }));
+    const payload = parse(await execute(toolFor(client), { file_path: filePath, mode: 'apply' }));
 
     expect(String(payload.error)).toContain('pass index, title or kind');
   });
@@ -368,7 +368,7 @@ describe('lsp_code_action — apply mode', () => {
 
     const payload = parse(
       await execute(toolFor(client), {
-        filePath,
+        file_path: filePath,
         mode: 'apply',
         kind: 'refactor.extract.function',
       })
@@ -382,7 +382,7 @@ describe('lsp_code_action — apply mode', () => {
 describe('lsp_code_action — availability and ranges', () => {
   it('reports a missing server config', async () => {
     const tool = createLspCodeActionTool({ registry: missingRegistry(false) });
-    const payload = parse(await execute(tool, { filePath }));
+    const payload = parse(await execute(tool, { file_path: filePath }));
 
     expect(payload.available).toBe(false);
     expect(String(payload.hint)).toContain('No LSP server configured');
@@ -390,7 +390,7 @@ describe('lsp_code_action — availability and ranges', () => {
 
   it('reports an uninstalled server with an install hint', async () => {
     const tool = createLspCodeActionTool({ registry: missingRegistry(true) });
-    const payload = parse(await execute(tool, { filePath }));
+    const payload = parse(await execute(tool, { file_path: filePath }));
 
     expect(payload.available).toBe(false);
     expect(String(payload.hint)).toContain('is not installed');
@@ -398,7 +398,7 @@ describe('lsp_code_action — availability and ranges', () => {
   });
 
   it('rejects a line outside the file', async () => {
-    const payload = parse(await execute(toolFor(new FakeClient([])), { filePath, line: 999 }));
+    const payload = parse(await execute(toolFor(new FakeClient([])), { file_path: filePath, line: 999 }));
 
     expect(payload.available).toBe(false);
     expect(String(payload.hint)).toContain('outside the file');
@@ -406,7 +406,7 @@ describe('lsp_code_action — availability and ranges', () => {
 
   it('reports an unreadable file', async () => {
     const payload = parse(
-      await execute(toolFor(new FakeClient([])), { filePath: join(dir, 'missing.ts') })
+      await execute(toolFor(new FakeClient([])), { file_path: join(dir, 'missing.ts') })
     );
 
     expect(payload.available).toBe(false);

@@ -369,10 +369,10 @@ server (rust-analyzer, tsserver, gopls, …). Each entry is compact — relative
 By default only errors are returned; `severity` is a **minimum** level
 (`warning` includes errors, `all` includes everything). Counts per severity
 always describe the full filtered set, while `diagnostics` is capped by
-`max_results` (`truncated` plus a `hint` report the remainder).
+`limit` (`truncated` plus a `hint` report the remainder).
 
 The tool opens the file (required for pull diagnostics), then polls
-`textDocument/diagnostic` within the `timeout_ms` budget because servers may
+`textDocument/diagnostic` within the `timeout_s` budget because servers may
 answer an empty report before analysis completes (rust-analyzer does). Pushed
 `publishDiagnostics` results win when they arrive — rust-analyzer's rustc/check
 diagnostics are push-only — and a non-empty pull is followed by a short 500 ms
@@ -382,7 +382,7 @@ advertises `workspaceDiagnostics: false`) the tool falls back to diagnostics
 already published for open documents and says so in `hint`.
 
 ```jsonc
-{ "file_path": "src/main.rs", "severity": "all", "max_results": 20 }
+{ "file_path": "src/main.rs", "severity": "all", "limit": 20 }
 // → {"available":true,"scope":"file","server":"rust-analyzer",
 //    "count":2,"errors":2,"warnings":0,"infos":0,"hints":0,
 //    "diagnostics":[
@@ -401,8 +401,8 @@ diagnostics-clean (0 findings).
 **Parameters:** `file_path` (string, optional — required unless `workspace` is
 true; narrows workspace mode to one file), `workspace` (boolean, default `false`),
 `severity` (`error` default | `warning` | `information` | `hint`/`all`; numeric
-1–4 accepted), `max_results` (number, default 100, max 1000), `timeout_ms`
-(number, default 10000, clamped 1000–120000), `directory` (string, optional).
+1–4 accepted), `limit` (number, default 100, max 1000), `timeout_s`
+(seconds, default 10, clamped 1–120), `directory` (string, optional).
 Without a configured or installed server the tool returns `available: false`
 with a hint instead of failing.
 
@@ -785,7 +785,7 @@ Collisions are compared case-insensitively, matching PHP method-name rules.
 
 **Parameters:**
 
-- `filePath` (string) — Absolute PHP file path
+- `file_path` (string) — Absolute PHP file path
 - `startLine` / `endLine` (number) — 1-based inclusive statement range
 - `newMethodName` (string) — Valid PHP method name
 - `visibility` (`private` | `protected` | `public`, optional) — Default `private`
@@ -817,7 +817,7 @@ Rename a symbol; the path depends on the file extension.
 
 **Parameters:**
 
-- `filePath` (string) — Absolute file path
+- `file_path` (string) — Absolute file path
 - `oldName` / `newName` (string) — Existing symbol name (leading `$` allowed for PHP
   variables) and the new identifier
 - `symbolKind` (string, optional) — PHP only: `class`, `method`, `function`, `variable`,

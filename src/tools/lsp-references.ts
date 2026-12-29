@@ -52,7 +52,7 @@ const lspReferencesDefinition = tool({
       .optional()
       .default(1)
       .describe('1-based character offset (default: 1)'),
-    max_results: tool.schema
+    limit: tool.schema
       .number()
       .optional()
       .default(DEFAULT_MAX_RESULTS)
@@ -64,8 +64,8 @@ const lspReferencesDefinition = tool({
   },
 
   async execute(args, ctx) {
-    const { file_path, line, character = 1, max_results = DEFAULT_MAX_RESULTS } = args;
-    const validatedMax = Math.max(1, Math.floor(max_results)) || DEFAULT_MAX_RESULTS;
+    const { file_path, line, character = 1, limit = DEFAULT_MAX_RESULTS } = args;
+    const validatedMax = Math.max(1, Math.floor(limit)) || DEFAULT_MAX_RESULTS;
 
     // Convert to 0-based for LSP
     const lspLine = Math.max(0, line - 1);

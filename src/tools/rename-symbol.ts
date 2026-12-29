@@ -775,18 +775,18 @@ function locateSymbol(
 }
 
 async function executeLspRename(
-  args: RenameSymbolInput & { dry_run?: boolean },
+  args: Omit<RenameSymbolInput, 'filePath'> & { file_path: string; dry_run?: boolean },
   directory: string | undefined,
   registry: RenameRegistryLike
 ): Promise<ToolResult> {
   const configRoot = directory ?? process.cwd();
 
-  const absPath = resolveInProject(configRoot, args.filePath);
+  const absPath = resolveInProject(configRoot, args.file_path);
   if (!absPath) {
     return jsonResult({
       available: false,
-      file: args.filePath,
-      hint: outsideProjectHint(args.filePath),
+      file: args.file_path,
+      hint: outsideProjectHint(args.file_path),
     });
   }
 
@@ -796,14 +796,14 @@ async function executeLspRename(
   } catch {
     return jsonResult({
       available: false,
-      file: args.filePath,
-      hint: `Could not read file: ${args.filePath}`,
+      file: args.file_path,
+      hint: `Could not read file: ${args.file_path}`,
     });
   }
 
   const located = locateSymbol(source, args.oldName, args.line, args.column);
   if ('error' in located) {
-    return jsonResult({ available: false, file: args.filePath, hint: located.error });
+    return jsonResult({ available: false, file: args.file_path, hint: located.error });
   }
 
   const resolved = registry.resolveServer(absPath, { configRoot });
@@ -812,13 +812,13 @@ async function executeLspRename(
     if (!config) {
       return jsonResult({
         available: false,
-        file: args.filePath,
+        file: args.file_path,
         hint: 'No LSP server configured for this file type. Add a server config for the file extension.',
       });
     }
     return jsonResult({
       available: false,
-      file: args.filePath,
+      file: args.file_path,
       hint: `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(absPath, configRoot) ?? 'is not installed'}.`,
       suggestion: config.installHint ?? `Install the language server for ${config.languageId}`,
     });
@@ -837,7 +837,7 @@ async function executeLspRename(
     if (!prepared) {
       return jsonResult({
         available: false,
-        file: args.filePath,
+        file: args.file_path,
         position,
         hint: 'rename not possible at this position',
       });
@@ -855,7 +855,7 @@ async function executeLspRename(
       currentSignal()?.throwIfAborted();
       return jsonResult({
         available: true,
-        file: args.filePath,
+        file: args.file_path,
         position,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -864,7 +864,7 @@ async function executeLspRename(
     if (!workspaceEdit) {
       return jsonResult({
         available: true,
-        file: args.filePath,
+        file: args.file_path,
         position,
         error: 'Rename returned no changes',
       });
@@ -876,7 +876,7 @@ async function executeLspRename(
     if (!applied.applied) currentSignal()?.throwIfAborted();
 
     logDebugEvent('rename_symbol.lsp', {
-      filePath: args.filePath,
+      filePath: args.file_path,
       oldName: args.oldName,
       newName: args.newName,
       line: located.line + 1,
@@ -890,7 +890,7 @@ async function executeLspRename(
 
     return jsonResult({
       available: true,
-      file: args.filePath,
+      file: args.file_path,
       newName: args.newName,
       applied: applied.applied,
       totalEdits: applied.totalEdits,
@@ -904,7 +904,7 @@ async function executeLspRename(
     currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
-      file: args.filePath,
+      file: args.file_path,
       position,
       error: err instanceof Error ? err.message : String(err),
     });
@@ -923,7 +923,7 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
     description:
       'Rename a symbol. PHP uses structural tree-sitter matching in ONE file — NOT semantic cross-file reference resolution. Go, Rust, TypeScript/JavaScript and other languages with a registered LSP server use prepareRename + rename and apply the WorkspaceEdit atomically. Pass line (and optionally column) to target the symbol; variable renames require a line.',
     args: {
-      filePath: z.string().describe('Absolute file path'),
+      file_path: z.string().describe('Absolute file path'),
       oldName: z
         .string()
         .describe('Existing symbol name to rename (leading $ allowed for PHP variables)'),
@@ -963,17 +963,17 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
     },
     execute: async (args, ctx) => {
       // PHP keeps the existing tree-sitter implementation.
-      if (fileExtension(args.filePath) === '.php') {
+      if (fileExtension(args.file_path) === '.php') {
         if (modules && !modules.includes('php')) {
-          return moduleRefusal('php', args.filePath);
+          return moduleRefusal('php', args.file_path);
         }
 
-        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args.filePath);
+        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args.file_path);
         if (!filePath) {
           return jsonResult({
             available: false,
-            file: args.filePath,
-            hint: outsideProjectHint(args.filePath),
+            file: args.file_path,
+            hint: outsideProjectHint(args.file_path),
           });
         }
 
@@ -982,7 +982,7 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
           throw new Error(`rename_symbol failed: ${result.error}`);
         }
         logDebugEvent('rename_symbol', {
-          filePath: args.filePath,
+          filePath: args.file_path,
           oldName: args.oldName,
           newName: args.newName,
           symbolKind: args.symbolKind ?? null,
@@ -1004,9 +1004,9 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
         return result.modifiedContent ?? '';
       }
 
-      const requiredModule = requiredModuleFor(args.filePath);
+      const requiredModule = requiredModuleFor(args.file_path);
       if (requiredModule && modules && !modules.includes(requiredModule)) {
-        return moduleRefusal(requiredModule, args.filePath);
+        return moduleRefusal(requiredModule, args.file_path);
       }
 
       const registry = context.registry ?? getLspRegistry();

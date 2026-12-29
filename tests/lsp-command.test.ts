@@ -142,7 +142,7 @@ describe('server commands', () => {
     const call = (index: number, signal: AbortSignal) =>
       Promise.resolve(
         tool.execute(
-          { filePath: file, mode: 'apply', index } as never,
+          { file_path: file, mode: 'apply', index } as never,
           {
             directory: dir,
             abort: signal,

@@ -121,7 +121,7 @@ describe('rename_symbol — PHP dispatch stays on tree-sitter', () => {
     const tool = createRenameSymbolTool({ modules: ['php'] });
     const result = await execute(
       tool,
-      { filePath, oldName: 'name', newName: 'title' },
+      { file_path: filePath, oldName: 'name', newName: 'title' },
       mockCtx(import.meta.dir)
     );
     const expected = await renameSymbol({ filePath, oldName: 'name', newName: 'title' });
@@ -136,7 +136,7 @@ describe('rename_symbol — PHP dispatch stays on tree-sitter', () => {
     const tool = createRenameSymbolTool({ modules: ['php'] });
     const result = await execute(
       tool,
-      { filePath, oldName: 'name', newName: 'title' },
+      { file_path: filePath, oldName: 'name', newName: 'title' },
       mockCtx(makeDir('php-outside'))
     );
 
@@ -148,7 +148,7 @@ describe('rename_symbol — PHP dispatch stays on tree-sitter', () => {
     const result = parse(
       await execute(
         tool,
-        { filePath: '/tmp/whatever.php', oldName: 'a', newName: 'b' },
+        { file_path: '/tmp/whatever.php', oldName: 'a', newName: 'b' },
         mockCtx('/tmp')
       )
     );
@@ -181,7 +181,7 @@ describe('rename_symbol — LSP module gating', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: `/tmp/whatever.${testCase.ext}`, oldName: 'a', newName: 'b' },
+          { file_path: `/tmp/whatever.${testCase.ext}`, oldName: 'a', newName: 'b' },
           mockCtx('/tmp')
         )
       );
@@ -203,7 +203,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'content', newName: 'changed', line: 1 },
+          { file_path: file, oldName: 'content', newName: 'changed', line: 1 },
           mockCtx(dir)
         )
       );
@@ -229,7 +229,7 @@ describe('rename_symbol — LSP dispatch', () => {
 
     try {
       const result = parse(
-        await execute(tool, { filePath: file, oldName: 'a', newName: 'b' }, mockCtx(dir))
+        await execute(tool, { file_path: file, oldName: 'a', newName: 'b' }, mockCtx(dir))
       );
       expect(result.available).toBe(false);
       expect(String(result.hint)).toContain('gopls');
@@ -253,7 +253,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -278,7 +278,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -304,7 +304,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -329,7 +329,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -354,7 +354,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -383,7 +383,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3, preview: true },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3, preview: true },
           mockCtx(dir)
         )
       );
@@ -411,7 +411,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3, dry_run: true },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3, dry_run: true },
           mockCtx(dir)
         )
       );
@@ -434,7 +434,7 @@ describe('rename_symbol — LSP dispatch', () => {
 
     try {
       const result = parse(
-        await execute(tool, { filePath: file, oldName: 'Missing', newName: 'New' }, mockCtx(dir))
+        await execute(tool, { file_path: file, oldName: 'Missing', newName: 'New' }, mockCtx(dir))
       );
       expect(result.available).toBe(false);
       expect(String(result.hint)).toContain("'Missing' not found");
@@ -457,7 +457,7 @@ describe('rename_symbol — LSP dispatch', () => {
       const result = parse(
         await execute(
           tool,
-          { filePath: file, oldName: 'Old', newName: 'New', line: 3 },
+          { file_path: file, oldName: 'Old', newName: 'New', line: 3 },
           mockCtx(dir)
         )
       );
@@ -558,7 +558,7 @@ describe('rename_symbol — cross-file WorkspaceEdit (fake server)', () => {
         const result = parse(
           await execute(
             tool,
-            { filePath: written[0].path, oldName: 'foo', newName: 'bar' },
+            { file_path: written[0].path, oldName: 'foo', newName: 'bar' },
             mockCtx(dir)
           )
         );
@@ -589,7 +589,7 @@ describe('rename_symbol — cross-file WorkspaceEdit (fake server)', () => {
         const result = parse(
           await execute(
             tool,
-            { filePath: written[0].path, oldName: 'foo', newName: 'bar', dry_run: true },
+            { file_path: written[0].path, oldName: 'foo', newName: 'bar', dry_run: true },
             mockCtx(dir)
           )
         );
@@ -656,7 +656,7 @@ describe('rename_symbol — live LSP checks', () => {
         const result = parse(
           await execute(
             tool,
-            { filePath: file, oldName: 'Hello', newName: 'Hail', line: 3, column: 6 },
+            { file_path: file, oldName: 'Hello', newName: 'Hail', line: 3, column: 6 },
             mockCtx(dir)
           )
         );
@@ -685,7 +685,7 @@ describe('rename_symbol — live LSP checks', () => {
         const result = parse(
           await execute(
             tool,
-            { filePath: file, oldName: 'Hello', newName: 'Hail', line: 3, column: 8 },
+            { file_path: file, oldName: 'Hello', newName: 'Hail', line: 3, column: 8 },
             mockCtx(dir)
           )
         );
@@ -714,7 +714,7 @@ describe('rename_symbol — live LSP checks', () => {
         const result = parse(
           await execute(
             tool,
-            { filePath: file, oldName: 'greet', newName: 'hail', line: 1, column: 17 },
+            { file_path: file, oldName: 'greet', newName: 'hail', line: 1, column: 17 },
             mockCtx(dir)
           )
         );
