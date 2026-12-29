@@ -19,11 +19,13 @@ import { loadSupertoolsConfig } from './framework/config';
 const MAX_PER_FILE = 10;
 // A bulk edit must not open the whole project in the servers.
 const MAX_FILES = 20;
+/** A write waits no longer than this for the servers. */
+const WAIT_MS = 2000;
 
-const UNCHECKED: Record<Exclude<DocumentCheck['state'], 'checked'>, string> = {
+const UNCHECKED: Record<Exclude<DocumentCheck['state'], 'checked' | 'pulled'>, string> = {
   unconfirmed: 'unconfirmed, the server may mean the text before',
-  indexing: 'still indexing, not checked',
-  timeout: 'no answer in time, not checked',
+  indexing: 'diagnostics still pending, the server is indexing',
+  timeout: 'diagnostics still pending',
   unavailable: 'server stopped, not checked',
 };
 
@@ -44,6 +46,8 @@ export function renderDiagnostics(collected: Collected, root: string): string {
     const found = errors(file.diagnostics);
     const count = found.length ? `${found.length} error${found.length > 1 ? 's' : ''}` : '';
     if (file.state === 'checked') out.push(`  ${name(file.uri)}: ${count || 'no errors'}`);
+    else if (file.state === 'pulled')
+      out.push(`  ${name(file.uri)}: ${count || 'no errors in the answer, not confirmed'}`);
     else
       out.push(`  ${name(file.uri)}: ${[count, UNCHECKED[file.state]].filter(Boolean).join(', ')}`);
     out.push(...lines(found));
@@ -82,7 +86,11 @@ export async function diagnosticsAfterWrite(
       return [{ uri: pathToFileURL(inside).href, text, ...server }];
     });
     if (!changed.length) return '';
-    const collected = await collectDiagnostics(changed, { signal: context.abort });
+    const collected = await collectDiagnostics(changed, {
+      signal: context.abort,
+      timeoutMs: WAIT_MS,
+      takePull: true,
+    });
     if (context.abort?.aborted) return '';
     const omitted = written.length - MAX_FILES;
     const rest = omitted > 0 ? `\n  … ${omitted} more written files not checked` : '';

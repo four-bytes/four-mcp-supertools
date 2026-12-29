@@ -15,9 +15,16 @@ import type { Diagnostic, LspClient } from './lsp-client';
  *
  * Limits: a server that publishes without a version and in passes can have a
  * late pass about the text before taken for the new one. A server that only
- * answers when asked (pull) never confirms a clean file: it ends as `timeout`.
+ * answers when asked (pull) never confirms a clean file: it ends as `timeout`,
+ * or with `takePull` as `pulled` as soon as its answer is there.
  */
-export type CheckState = 'checked' | 'unconfirmed' | 'indexing' | 'timeout' | 'unavailable';
+export type CheckState =
+  | 'checked'
+  | 'pulled'
+  | 'unconfirmed'
+  | 'indexing'
+  | 'timeout'
+  | 'unavailable';
 
 export interface ChangedDocument {
   uri: string;
@@ -52,6 +59,8 @@ export interface CollectOptions {
   maxOthers?: number;
   /** Stops the waiting: the files then carry what had arrived. */
   signal?: AbortSignal;
+  /** Stop waiting for a file once the server has answered the pull. */
+  takePull?: boolean;
 }
 
 const DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
@@ -80,9 +89,11 @@ async function answer(
   version: number,
   deadline: number,
   settleMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  takePull?: boolean
 ): Promise<DocumentCheck> {
   let pulled: Diagnostic[] = [];
+  let answered = false;
   let pulling = false;
   let nextPull = 0;
   let seen = '';
@@ -98,7 +109,10 @@ async function answer(
       client.documentDiagnostic(uri, deadline - now()).then(
         (result) => {
           pulling = false;
-          if (result && client.documentVersion(uri) === version) pulled = result;
+          if (result && client.documentVersion(uri) === version) {
+            pulled = result;
+            answered = true;
+          }
         },
         () => {} // no pull, then only pushes count
       );
@@ -111,6 +125,9 @@ async function answer(
 
     const pushed = client.currentDiagnostics(uri);
     const current = pushed?.length ? pushed : pulled.length ? pulled : pushed;
+    // While it is still busy its answer may be about an unread project.
+    if (takePull && answered && !client.busy)
+      return { uri, state: 'pulled', diagnostics: current ?? [] };
     if (current) {
       latest = current;
       const shape = JSON.stringify(current);
@@ -136,7 +153,7 @@ export async function collectDiagnostics(
   changed: ChangedDocument[],
   options: CollectOptions = {}
 ): Promise<Collected> {
-  const { timeoutMs, settleMs, maxOthers, signal } = { ...DEFAULTS, ...options };
+  const { timeoutMs, settleMs, maxOthers, signal, takePull } = { ...DEFAULTS, ...options };
   const deadline = now() + timeoutMs;
 
   // Every file first, and then each is read as soon as its own server has it:
@@ -155,7 +172,7 @@ export async function collectDiagnostics(
       if (!client || !client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
       // Still in its handshake when the time was up.
       if (version === undefined) return { uri, state: 'indexing', diagnostics: [] };
-      return answer(client, uri, version, deadline, settleMs, signal);
+      return answer(client, uri, version, deadline, settleMs, signal, takePull);
     })
   );
 

@@ -4,7 +4,24 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- MCP server: a call with an argument the tool does not declare is refused before anything runs and
+  names the right one (#190). Until now it was dropped and the call ran without it.
+
+### Gate: a stopped step leaves nothing running (#184)
+
+- A step runs in its own process group; on the time limit the whole group is stopped.
+- The notice knows the failure markers of cargo, Deno, PHPUnit, Bun, Vitest and Jest, and says
+  that nothing had failed only for Go.
+
+### LSP: ask only what a server offers, start a broken one once (#144)
+
+- A request the server does not advertise is refused with "does not support …".
+- A server that fails to start is not spawned again until a restart; tools say so.
+
 ### Diagnostics after writing (#142)
+
+- The write waits at most 2 s for the server. A pull server is read as soon as it answers; without
+  an answer the result says the diagnostics are still pending.
 
 - `smart_edit`, `smart_patch`, `batch_edit`, `batch_patch` and `append_file` append the errors of the
   written files, when a language server for them is installed and the `lsp` module is not excluded.

@@ -62,7 +62,35 @@ describe('diagnosticsAfterWrite', () => {
       { files: [{ uri, state: 'indexing', diagnostics: [] }], others: [], othersOmitted: 0 },
       root
     );
-    expect(text).toContain('a.ts: still indexing, not checked');
+    expect(text).toContain('a.ts: diagnostics still pending, the server is indexing');
     expect(text).not.toContain('no errors');
+  });
+
+  const asked = (pull: () => Promise<unknown>) => {
+    const silent = {
+      ...client,
+      capabilities: { diagnosticProvider: {} },
+      currentDiagnostics: () => undefined,
+      documentDiagnostic: pull,
+    } as unknown as LspClient;
+    return { resolveServer: () => ({ client: silent, languageId: 'typescript' }) };
+  };
+  const timed = async (pull: () => Promise<unknown>) => {
+    const started = performance.now();
+    const text = await diagnosticsAfterWrite([file], { directory: root }, asked(pull));
+    return { text, ms: performance.now() - started };
+  };
+
+  test('goes on as soon as a pull server has answered', async () => {
+    const { text, ms } = await timed(async () => []);
+    expect(text).toContain('a.ts: no errors in the answer, not confirmed');
+    expect(ms).toBeLessThan(1000);
+  });
+
+  test('waits two seconds for a silent server and calls it pending', async () => {
+    const { text, ms } = await timed(() => new Promise(() => {}));
+    expect(text).toContain('a.ts: diagnostics still pending');
+    expect(ms).toBeGreaterThanOrEqual(1950);
+    expect(ms).toBeLessThan(3000);
   });
 });
