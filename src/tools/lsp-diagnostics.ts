@@ -345,7 +345,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         return emptyOutput(
           scope,
           workspace ? baseDir : probeFile,
-          `LSP server "${config.command[0]}" is not installed (${config.installHint ?? 'install it to enable diagnostics'}).`
+          `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(probeFile, baseDir) ?? 'is not installed'} (${config.installHint ?? 'install it to enable diagnostics'}).`
         );
       }
 
@@ -355,6 +355,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       logger?.('debug', `lsp_diagnostics start scope=${scope} server=${server ?? 'unknown'}`);
 
       // ── Collect raw diagnostics ───────────────────────────────
+      let unconfirmed = false;
       let entries: RawEntry[];
       let fallbackHint: string | undefined;
 
@@ -438,6 +439,8 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         const pushedResult = pushed.value;
         const diagnostics = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
 
+        // Held back as possibly about the text before, and nothing newer came.
+        unconfirmed = diagnostics.length > 0 && client.currentDiagnostics(uri) === null && !pulled.length;
         entries = diagnostics.map((diagnostic) => ({ file: absFile, diagnostic }));
       }
 
@@ -514,6 +517,8 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       };
 
       const hintParts: string[] = [];
+      if (unconfirmed)
+        hintParts.push('Unconfirmed: the server may be answering about the text before this one.');
       if (fallbackHint) hintParts.push(fallbackHint);
       if (truncated) {
         hintParts.push(
