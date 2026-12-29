@@ -681,34 +681,80 @@ export type GateRunner = (
   options: GateCommandOptions
 ) => Promise<GateCommandResult>;
 
+/** How long a stopped group gets to disappear, and its output to end. */
+const STOP_GRACE_MS = 1000;
+
+/** Signals the step's whole process group, so that no child of it goes on writing. */
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    // Windows has no process groups to address this way.
+    process.kill(process.platform === 'win32' ? pid : -pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Collects a pipe; `stop` ends it when something outside the group still holds it open. */
+function collect(stream: ReadableStream<Uint8Array>): {
+  text: Promise<string>;
+  stop: () => void;
+} {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  const read = async (): Promise<string> => {
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  };
+  return { text: read(), stop: () => void reader.cancel().catch(() => {}) };
+}
+
 export const defaultGateRunner: GateRunner = async (command, options) => {
   const proc = Bun.spawn(command, {
     cwd: options.cwd,
     env: options.env,
     stdout: 'pipe',
     stderr: 'pipe',
+    detached: true,
   });
+  const out = collect(proc.stdout);
+  const err = collect(proc.stderr);
 
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const later: ReturnType<typeof setTimeout>[] = [];
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-    killTimer = setTimeout(() => {
-      proc.kill(9);
-    }, 1000);
-  }, options.timeoutMs);
+  later.push(
+    setTimeout(() => {
+      timedOut = true;
+      signalGroup(proc.pid, 'SIGTERM');
+      later.push(
+        setTimeout(() => {
+          signalGroup(proc.pid, 'SIGKILL');
+          later.push(
+            setTimeout(() => {
+              out.stop();
+              err.stop();
+            }, STOP_GRACE_MS)
+          );
+        }, STOP_GRACE_MS)
+      );
+    }, options.timeoutMs)
+  );
 
   try {
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
+    const [stdout, stderr] = await Promise.all([out.text, err.text]);
     const exitCode = await proc.exited;
+    if (timedOut) {
+      // A child may have closed the pipes and still run: end it before the stamp is written.
+      signalGroup(proc.pid, 'SIGKILL');
+      for (let i = 0; i < 100 && signalGroup(proc.pid, 0); i++) await Bun.sleep(10);
+    }
     return { exitCode, output: `${stdout}${stderr}`, ...(timedOut ? { timedOut } : {}) };
   } finally {
-    clearTimeout(timer);
-    if (killTimer !== undefined) clearTimeout(killTimer);
+    for (const timer of later) clearTimeout(timer);
   }
 };
 
@@ -798,13 +844,25 @@ function stampStep(step: GateStepResult): GateStepResult {
 }
 
 /** First detail lines of a step that reached its time limit. */
+/** How the auto-detected runners print a failure while they are still running. */
+const FAILURE_MARKERS = [
+  /^\s*--- FAIL:|WARNING: DATA RACE/m, // go
+  /\.\.\. FAILED|test result: FAILED|panicked at/, // cargo, deno
+  /FAILURES!|ERRORS!|^There (was|were) \d+ (failure|error)/m, // phpunit
+  /^\(fail\) |^\s*[✗×] /m, // bun, vitest
+  /^\s*● |^\s*FAIL /m, // jest, vitest
+];
+
 function timeoutNotice(step: GateStep, timeoutMs: number, output: string): string[] {
-  const reported = /^\s*--- FAIL:|WARNING: DATA RACE/m.test(output);
+  const reported = FAILURE_MARKERS.some((marker) => marker.test(output));
+  // Only Go prints every failure as it happens: elsewhere silence proves nothing.
+  const silence = step.command[0] === 'go' ? 'no test failure was reported up to then' : '';
   return [
-    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms; ${
-      reported
-        ? 'the output up to then already reports failures'
-        : 'no test failure was reported up to then'
+    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms${
+      [reported ? 'the output up to then already reports failures' : silence]
+        .filter(Boolean)
+        .map((note) => `; ${note}`)
+        .join('')
     }.`,
     'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).',
   ];

@@ -4,6 +4,13 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Gate: a stopped step leaves nothing running (#184)
+
+- A step runs in its own process group; on the time limit the whole group is stopped.
+- The notice knows the failure markers of cargo, Deno, PHPUnit, Bun, Vitest and Jest, and says
+  that nothing had failed only for Go.
+
+
 ### Changed
 - `rust_ssr`: `mode: replace` is disabled, a dry run could leave files changed; `search` stays and its description says that it runs `cargo check` with the project's build scripts (#188).
 - `change_route_path` and `rust_ssr` check their path arguments like the LSP tools do: directories, listed files and the Cargo root must be inside the project (worktrees and `lsp.allowedFolders` included); a relative `directory` resolves against the session directory (#186).
