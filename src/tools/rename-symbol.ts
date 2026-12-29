@@ -12,6 +12,8 @@ import { logDebugEvent } from '../lib/debug-logger';
 import type { LspWorkspaceEdit, PrepareRenameResult } from '../lib/lsp-client';
 import { getLspRegistry } from '../lib/lsp-registry';
 import { applyWorkspaceEdit } from '../lib/workspace-edit';
+import { addDiagnostics } from '../lib/write-diagnostics';
+import type { LspRegistry } from '../lib/lsp-registry';
 import type { ModuleId } from '../lib/modules/detect';
 import {
   PHP_RESERVED_WORDS,
@@ -1010,7 +1012,10 @@ export function createRenameSymbolTool(context: RenameToolContext = {}): ToolDef
       }
 
       const registry = context.registry ?? getLspRegistry();
-      return withAbort(ctx.abort, () => executeLspRename(args, ctx.directory, registry));
+      const renamed = await withAbort(ctx.abort, () =>
+        executeLspRename(args, ctx.directory, registry)
+      );
+      return addDiagnostics(renamed, ctx, registry as Pick<LspRegistry, 'resolveServer'>);
     },
   });
 }

@@ -8,7 +8,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LspClient } from '../src/lib/lsp-client';
-import { diagnosticsAfterWrite, renderDiagnostics } from '../src/lib/write-diagnostics';
+import {
+  addDiagnostics,
+  diagnosticsAfterWrite,
+  renderDiagnostics,
+} from '../src/lib/write-diagnostics';
 
 const root = mkdtempSync(join(tmpdir(), 'write-diag-'));
 const file = join(root, 'a.ts');
@@ -92,5 +96,34 @@ describe('diagnosticsAfterWrite', () => {
     expect(text).toContain('a.ts: diagnostics still pending');
     expect(ms).toBeGreaterThanOrEqual(1950);
     expect(ms).toBeLessThan(3000);
+  });
+
+  test('adds them to a JSON result only when something was written', async () => {
+    const result = (applied: boolean) => ({
+      output: JSON.stringify({ applied, files: [{ path: file }] }),
+    });
+    const add = async (applied: boolean) => {
+      const out = await addDiagnostics(result(applied), { directory: root }, registry(true));
+      return JSON.parse((out as { output: string }).output) as { diagnostics?: string };
+    };
+    expect((await add(true)).diagnostics).toContain('a.ts: 1 error');
+    expect((await add(false)).diagnostics).toBeUndefined();
+  });
+
+  test('closes a document whose file is gone and does not report it', async () => {
+    const lost = `file://${join(root, 'lost.ts')}`;
+    const closed: string[] = [];
+    const stale = {
+      ...client,
+      openDocuments: new Set([lost]),
+      closeDocument: (uri: string) => closed.push(uri),
+      diagnosedUris: () => [lost],
+      getDiagnostics: () => [error('old')],
+    } as unknown as LspClient;
+    const text = await diagnosticsAfterWrite([file], { directory: root }, {
+      resolveServer: () => ({ client: stale, languageId: 'typescript' }),
+    });
+    expect(closed).toEqual([lost]);
+    expect(text).not.toContain('lost.ts');
   });
 });

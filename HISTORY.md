@@ -18,6 +18,12 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 - A request the server does not advertise is refused with "does not support …".
 - A server that fails to start is not spawned again until a restart; tools say so.
 
+### Diagnostics: renames, code actions, removed files (#142)
+
+- `rename_symbol` (language-server path) and `lsp_code_action` add a `diagnostics` field to their
+  result after writing.
+- Before reporting, documents whose file is gone are closed, so their old errors do not linger.
+
 ### Diagnostics after writing (#142)
 
 - The write waits at most 2 s for the server. A pull server is read as soon as it answers; without
