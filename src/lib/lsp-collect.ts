@@ -15,9 +15,16 @@ import type { Diagnostic, LspClient } from './lsp-client';
  *
  * Limits: a server that publishes without a version and in passes can have a
  * late pass about the text before taken for the new one. A server that only
- * answers when asked (pull) never confirms a clean file: it ends as `timeout`.
+ * answers when asked (pull) never confirms a clean file: it ends as `timeout`,
+ * or with `takePull` as `pulled` as soon as its answer is there.
  */
-export type CheckState = 'checked' | 'indexing' | 'timeout' | 'unavailable';
+export type CheckState =
+  | 'checked'
+  | 'pulled'
+  | 'unconfirmed'
+  | 'indexing'
+  | 'timeout'
+  | 'unavailable';
 
 export interface ChangedDocument {
   uri: string;
@@ -50,6 +57,10 @@ export interface CollectOptions {
   /** How long an answer has to stand unchanged, for servers that report in passes. */
   settleMs?: number;
   maxOthers?: number;
+  /** Stops the waiting: the files then carry what had arrived. */
+  signal?: AbortSignal;
+  /** Stop waiting for a file once the server has answered the pull. */
+  takePull?: boolean;
 }
 
 const DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
@@ -77,16 +88,19 @@ async function answer(
   uri: string,
   version: number,
   deadline: number,
-  settleMs: number
+  settleMs: number,
+  signal?: AbortSignal,
+  takePull?: boolean
 ): Promise<DocumentCheck> {
   let pulled: Diagnostic[] = [];
+  let answered = false;
   let pulling = false;
   let nextPull = 0;
   let seen = '';
   let since = 0;
   let latest: Diagnostic[] = [];
 
-  while (now() < deadline) {
+  while (now() < deadline && !signal?.aborted) {
     if (!client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
     // Not awaited: a request that hangs must not stop the reading of pushes.
     if (hasPull(client) && !pulling && now() >= nextPull) {
@@ -95,7 +109,10 @@ async function answer(
       client.documentDiagnostic(uri, deadline - now()).then(
         (result) => {
           pulling = false;
-          if (result && client.documentVersion(uri) === version) pulled = result;
+          if (result && client.documentVersion(uri) === version) {
+            pulled = result;
+            answered = true;
+          }
         },
         () => {} // no pull, then only pushes count
       );
@@ -108,6 +125,9 @@ async function answer(
 
     const pushed = client.currentDiagnostics(uri);
     const current = pushed?.length ? pushed : pulled.length ? pulled : pushed;
+    // While it is still busy its answer may be about an unread project.
+    if (takePull && answered && !client.busy)
+      return { uri, state: 'pulled', diagnostics: current ?? [] };
     if (current) {
       latest = current;
       const shape = JSON.stringify(current);
@@ -120,16 +140,20 @@ async function answer(
     }
     await Bun.sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
   }
-  if (!latest.length && client.documentVersion(uri) === version)
+  let held = false;
+  if (!latest.length && client.documentVersion(uri) === version) {
     latest = client.heldDiagnostics(uri);
-  return { uri, state: client.busy ? 'indexing' : 'timeout', diagnostics: latest };
+    held = latest.length > 0;
+  }
+  const state = client.busy ? 'indexing' : held ? 'unconfirmed' : 'timeout';
+  return { uri, state, diagnostics: latest };
 }
 
 export async function collectDiagnostics(
   changed: ChangedDocument[],
   options: CollectOptions = {}
 ): Promise<Collected> {
-  const { timeoutMs, settleMs, maxOthers } = { ...DEFAULTS, ...options };
+  const { timeoutMs, settleMs, maxOthers, signal, takePull } = { ...DEFAULTS, ...options };
   const deadline = now() + timeoutMs;
 
   // Every file first, and then each is read as soon as its own server has it:
@@ -148,7 +172,7 @@ export async function collectDiagnostics(
       if (!client || !client.isRunning) return { uri, state: 'unavailable', diagnostics: [] };
       // Still in its handshake when the time was up.
       if (version === undefined) return { uri, state: 'indexing', diagnostics: [] };
-      return answer(client, uri, version, deadline, settleMs);
+      return answer(client, uri, version, deadline, settleMs, signal, takePull);
     })
   );
 

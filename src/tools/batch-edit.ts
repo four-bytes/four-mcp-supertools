@@ -4,6 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
+import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 
 export const batchEditTool = tool({
@@ -67,6 +68,7 @@ Returns a summary of files changed and replacements per file.`,
       const results: Array<{ file: string; matches: number }> = [];
       let totalMatches = 0;
       let filesChanged = 0;
+      const written: string[] = [];
 
       for (const file of files) {
         try {
@@ -89,6 +91,7 @@ Returns a summary of files changed and replacements per file.`,
             if (newContent !== content) {
               writeFileSync(file, newContent, 'utf-8');
               filesChanged++;
+              written.push(file);
             }
           } else {
             filesChanged++;
@@ -126,7 +129,7 @@ Returns a summary of files changed and replacements per file.`,
         changed: filesChanged,
         dry_run,
       });
-      return lines.join('\n');
+      return lines.join('\n') + (await diagnosticsAfterWrite(written, ctx));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logDebugEvent('batch_edit.error', { error: msg });

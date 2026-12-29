@@ -192,7 +192,7 @@ describe('collectDiagnostics', () => {
     await collectDiagnostics([doc(client, 'r', 'fine')], quick);
     client.closeDocument('file:///work/r');
     const { files } = await collectDiagnostics([doc(client, 'r', 'OLDNUMBER')], quick);
-    expect(files[0].state).toBe('timeout');
+    expect(files[0].state).toBe('unconfirmed');
   });
 
   it('does not take a late answer without a version for the new text', async () => {
@@ -252,7 +252,7 @@ describe('collectDiagnostics', () => {
       timeoutMs: 500,
       settleMs: 100,
     });
-    expect([only.files[0].state, messages(only.files[0])]).toEqual(['timeout', ['broken']]);
+    expect([only.files[0].state, messages(only.files[0])]).toEqual(['unconfirmed', ['broken']]);
   });
 
   it("counts a text whose predecessor's answer was only held", async () => {

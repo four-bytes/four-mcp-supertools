@@ -3,6 +3,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 import { smartPatchTool } from './smart-patch';
 
@@ -19,7 +20,7 @@ export const batchPatchTool = tool({
       .describe('If true, rollback ALL files on any failure (default: false)'),
   },
 
-  async execute(args, _ctx) {
+  async execute(args, ctx) {
     const patches: Array<{ file_path: string; patch: string }> = JSON.parse(args.patches);
 
     if (!Array.isArray(patches)) {
@@ -86,7 +87,7 @@ export const batchPatchTool = tool({
     logDebugEvent('batch_patch.complete', { applied: applied.length, failed: failed.length });
     return {
       title: applied.length > 0 ? `Patched ${applied.length} file(s)` : 'Batch patch',
-      output: `Applied: ${applied.length}, Failed: ${failed.length}\n${[...applied.map((f) => `  ✓ ${f}`), ...failed.map((f) => `  ✗ ${f.file}: ${f.error}`)].join('\n')}`,
+      output: `Applied: ${applied.length}, Failed: ${failed.length}\n${[...applied.map((f) => `  ✓ ${f}`), ...failed.map((f) => `  ✗ ${f.file}: ${f.error}`)].join('\n')}` + (await diagnosticsAfterWrite(applied, ctx)),
       metadata: { applied, failed },
     };
   },
