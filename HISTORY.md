@@ -4,6 +4,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- MCP server: a call with an argument the tool does not declare is refused before anything runs and
+  names the right one (#190). Until now it was dropped and the call ran without it.
+
 ### Changed
 - `rust_ssr`: `mode: replace` is disabled, a dry run could leave files changed; `search` stays and its description says that it runs `cargo check` with the project's build scripts (#188).
 - `change_route_path` and `rust_ssr` check their path arguments like the LSP tools do: directories, listed files and the Cargo root must be inside the project (worktrees and `lsp.allowedFolders` included); a relative `directory` resolves against the session directory (#186).
