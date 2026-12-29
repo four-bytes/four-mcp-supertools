@@ -70,6 +70,8 @@ function handleMessage(msg) {
           hoverProvider: true,
           referencesProvider: true,
           documentSymbolProvider: true,
+          codeActionProvider: { resolveProvider: true },
+          executeCommandProvider: {},
         },
       },
     });

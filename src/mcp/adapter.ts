@@ -19,6 +19,42 @@ export function toInputSchema(definition: ToolDefinition): Record<string, unknow
   return toJsonSchema(definition.args);
 }
 
+/** Names callers send instead of the real one; used only to word the refusal. */
+const NAME_HINTS: Readonly<Record<string, readonly string[]>> = {
+  cwd: ['directory'],
+  dir: ['directory'],
+  file: ['file_path', 'filePath', 'path'],
+  filePath: ['file_path', 'path'],
+  file_path: ['filePath', 'path'],
+  path: ['file_path', 'filePath'],
+  limit: ['max_results'],
+  max_results: ['limit'],
+  search: ['query'],
+  old: ['old_string'],
+  new: ['new_string'],
+};
+
+/**
+ * Refuses an argument the tool does not declare (#190). Zod would drop it, and
+ * the call would run with other behaviour than the caller asked for. Nothing is
+ * accepted under another name.
+ */
+function assertKnownArguments(definition: ToolDefinition, rawArguments: unknown): void {
+  if (typeof rawArguments !== 'object' || rawArguments === null) return;
+  const declared = Object.keys(definition.args);
+  const problems = Object.keys(rawArguments)
+    .filter((key) => !declared.includes(key))
+    .map((key) => {
+      const hint = (Object.hasOwn(NAME_HINTS, key) ? NAME_HINTS[key]! : []).find((name) =>
+        declared.includes(name)
+      );
+      return `unknown argument "${key}"${hint ? `, did you mean "${hint}"?` : ''}`;
+    });
+  if (problems.length === 0) return;
+  const valid = declared.length > 0 ? `Valid: ${declared.join(', ')}.` : 'It takes no arguments.';
+  throw new Error(`${problems.join('; ')}. ${valid} Nothing was run.`);
+}
+
 /**
  * Re-parses a call's arguments through the tool's original Zod object, so
  * defaults and coercion behave exactly as in opencode. Throws on invalid input;
@@ -28,6 +64,7 @@ export function parseToolInput(
   definition: ToolDefinition,
   rawArguments: unknown
 ): Parameters<typeof definition.execute>[0] {
+  assertKnownArguments(definition, rawArguments);
   const schema = tool.schema.object(definition.args);
   return schema.parse(rawArguments ?? {}) as Parameters<typeof definition.execute>[0];
 }

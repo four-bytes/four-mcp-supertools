@@ -3,6 +3,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 
 /** Simple unified diff parser — extracts context, additions, and deletions per hunk. */
@@ -39,7 +40,7 @@ export const smartPatchTool = tool({
       .describe('Maximum mismatched lines allowed in context match (default: 3)'),
   },
 
-  async execute(args, _ctx) {
+  async execute(args, ctx) {
     const { file_path, patch, fuzz: fuzzRaw } = args;
     const fuzz = fuzzRaw ?? 3;
 
@@ -121,7 +122,7 @@ export const smartPatchTool = tool({
     logDebugEvent('smart_patch.complete', { file_path, hunks: hunks.length });
     return {
       title: `Patched ${file_path.split('/').pop()}`,
-      output: `Applied ${hunks.length} hunk(s) to ${file_path}`,
+      output: `Applied ${hunks.length} hunk(s) to ${file_path}` + (await diagnosticsAfterWrite([file_path], ctx)),
       metadata: { applied: true, hunks: hunks.length, offsets },
     };
   },

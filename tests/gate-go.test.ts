@@ -289,7 +289,8 @@ describe('time limit', () => {
 
     expect(output).toMatch(/^ {2}tests {2}timeout {2}/m);
     expect(output).toContain('time limit reached: "tests" was stopped after 200 ms');
-    expect(output).toContain('no test failure was reported up to then');
+    // only Go's output is known well enough to say that nothing failed
+    expect(output).not.toContain('no test failure was reported');
     expect(output).toContain('"timeoutMs"');
     expect((await stampOf(dir)).steps[0].timedOut).toBe(true);
     const { state, stamp } = await verifyStamp(dir);

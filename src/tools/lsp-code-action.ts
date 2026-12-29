@@ -51,6 +51,7 @@ export interface CodeActionRegistryLike {
     filePath: string,
     configRoot?: string
   ): { command: string[]; installHint?: string; languageId: string } | null;
+  whyUnavailable?(filePath: string, configRoot?: string): string;
 }
 
 export interface CodeActionToolContext {
@@ -305,7 +306,7 @@ async function executeLspCodeAction(
       available: false,
       file: args.filePath,
       range,
-      hint: `LSP server "${config.command[0]}" is not installed.`,
+      hint: `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(absPath, configRoot) ?? 'is not installed'}.`,
       suggestion: config.installHint ?? `Install the language server for ${config.languageId}`,
     });
   }

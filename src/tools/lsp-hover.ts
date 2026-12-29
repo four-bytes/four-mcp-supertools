@@ -130,7 +130,7 @@ const lspHoverDefinition = tool({
           available: false,
           file: file_path,
           position: { line, character },
-          hint: `LSP server "${config.command[0]}" is not installed.`,
+          hint: `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(absPath, configRoot) ?? 'is not installed'}.`,
           suggestion: config.installHint ?? `Install the language server for ${config.languageId}`,
         } satisfies LspHoverOutput),
         metadata: {},
