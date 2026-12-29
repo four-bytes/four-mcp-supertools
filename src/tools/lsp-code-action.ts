@@ -25,6 +25,8 @@ import { currentSignal, withAbort } from '../lib/lsp-abort';
 import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
 import { getLspRegistry } from '../lib/lsp-registry';
 import { applyWorkspaceEdit } from '../lib/workspace-edit';
+import { addDiagnostics } from '../lib/write-diagnostics';
+import type { LspRegistry } from '../lib/lsp-registry';
 import type { FileChangeSummary, WorkspaceEditPreview } from '../lib/workspace-edit';
 
 const z = tool.schema;
@@ -491,7 +493,10 @@ export function createLspCodeActionTool(context: CodeActionToolContext = {}): To
     },
     execute: async (args, ctx) => {
       const registry = context.registry ?? getLspRegistry();
-      return withAbort(ctx.abort, () => executeLspCodeAction(args, ctx.directory, registry));
+      const done = await withAbort(ctx.abort, () =>
+        executeLspCodeAction(args, ctx.directory, registry)
+      );
+      return addDiagnostics(done, ctx, registry as Pick<LspRegistry, 'resolveServer'>);
     },
   });
 }

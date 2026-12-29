@@ -6,12 +6,12 @@
  * append to its result (#142). The write has happened: nothing here may fail it.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { ToolContext } from '@opencode-ai/plugin';
+import type { ToolContext, ToolResult } from '@opencode-ai/plugin';
 import { collectDiagnostics, type Collected, type DocumentCheck } from './lsp-collect';
-import type { Diagnostic } from './lsp-client';
+import type { Diagnostic, LspClient } from './lsp-client';
 import { getLspRegistry, type LspRegistry } from './lsp-registry';
 import { resolveInProject } from './project-boundary';
 import { loadSupertoolsConfig } from './framework/config';
@@ -62,6 +62,39 @@ export function renderDiagnostics(collected: Collected, root: string): string {
   return out.join('\n');
 }
 
+const gone = (uri: string): boolean => uri.startsWith('file:') && !existsSync(fileURLToPath(uri));
+
+/** Files removed by any program since the server was given them would keep their errors. */
+function closeRemoved(clients: Set<LspClient>): void {
+  for (const client of clients)
+    for (const uri of [...(client.openDocuments ?? [])]) if (gone(uri)) client.closeDocument(uri);
+}
+
+/**
+ * For tools whose result is JSON: adds `diagnostics` when the call has written files.
+ */
+export async function addDiagnostics(
+  result: ToolResult,
+  context: Partial<ToolContext> | undefined,
+  registry?: Pick<LspRegistry, 'resolveServer'>
+): Promise<ToolResult> {
+  if (typeof result === 'string') return result;
+  try {
+    const payload = JSON.parse(result.output) as {
+      applied?: boolean;
+      dryRun?: boolean;
+      files?: Array<{ path: string }>;
+    };
+    if (payload.applied !== true || payload.dryRun === true || !payload.files) return result;
+    const paths = payload.files.map((file) => file.path);
+    const diagnostics = (await diagnosticsAfterWrite(paths, context, registry)).trim();
+    if (!diagnostics) return result;
+    return { ...result, output: JSON.stringify({ ...payload, diagnostics }, null, 2) };
+  } catch {
+    return result;
+  }
+}
+
 /**
  * '' when there is nothing to say: no project, the `lsp` module excluded, or no
  * installed server for any of the files.
@@ -86,12 +119,14 @@ export async function diagnosticsAfterWrite(
       return [{ uri: pathToFileURL(inside).href, text, ...server }];
     });
     if (!changed.length) return '';
+    closeRemoved(new Set(changed.map((one) => one.client)));
     const collected = await collectDiagnostics(changed, {
       signal: context.abort,
       timeoutMs: WAIT_MS,
       takePull: true,
     });
     if (context.abort?.aborted) return '';
+    collected.others = collected.others.filter((other) => !gone(other.uri));
     const omitted = written.length - MAX_FILES;
     const rest = omitted > 0 ? `\n  … ${omitted} more written files not checked` : '';
     return `\n${renderDiagnostics(collected, root)}${rest}`;
