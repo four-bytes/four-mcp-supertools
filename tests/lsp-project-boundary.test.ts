@@ -191,11 +191,11 @@ describe('LSP tools stay inside the project', () => {
       createLspDiagnosticsTool(),
       (path) => ({ file_path: path, workspace: true }),
     ],
-    ['lsp_code_action', createLspCodeActionTool(), (path) => ({ filePath: path })],
+    ['lsp_code_action', createLspCodeActionTool(), (path) => ({ file_path: path })],
     [
       'rename_symbol',
       createRenameSymbolTool(),
-      (path) => ({ filePath: path, oldName: 'secretName', newName: 'other' }),
+      (path) => ({ file_path: path, oldName: 'secretName', newName: 'other' }),
     ],
     ['file_outline', fileOutlineTool, (path) => ({ path })],
     ['file_outline batch', fileOutlineTool, (path) => ({ path: 'inside.ts', paths: [path] })],

@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
+import { assertKnownArguments } from './known-arguments';
 import type { ToolContext, ToolDefinition, ToolResult } from '@opencode-ai/plugin';
 
 /**
@@ -110,6 +111,7 @@ export function toV2Registration(
       // Everything else — `null` included — reaches the zod object untouched so
       // an invalid payload fails validation exactly as it does in V1.
       const payload = rawInput === undefined && acceptsNoArguments ? {} : rawInput;
+      assertKnownArguments(definition, payload);
       const args = schema.parse(payload) as Parameters<typeof definition.execute>[0];
       const v1Context: ToolContext = {
         sessionID: context.sessionID,

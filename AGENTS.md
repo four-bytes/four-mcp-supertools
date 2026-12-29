@@ -41,7 +41,7 @@ Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `ga
 - `lsp_hover` — type info + docs for a symbol via LSP. Saves ~95% tokens vs reading source
 - `file_outline` — structure-only outline (symbols + line numbers) via LSP, regex fallback. Never returns file contents. Saves ~95% tokens
 - `lsp_code_action` — list/apply server-side code actions for a range (extract function, stub interface methods, fill match arms, organize imports). Language-agnostic; `mode: apply` selects by `index`, exact `title` or exact `kind`, `dryRun` previews
-- `lsp_diagnostics` — errors/warnings/information/hints for a file or the workspace. Pull (`textDocument/diagnostic`, `workspace/diagnostic`) plus pushed `publishDiagnostics`; `severity` is a minimum level, `max_results` caps the list, counts per severity cover the full filtered set. Returns `available:false` with an install hint when no server is configured/installed
+- `lsp_diagnostics` — errors/warnings/information/hints for a file or the workspace. Pull (`textDocument/diagnostic`, `workspace/diagnostic`) plus pushed `publishDiagnostics`; `severity` is a minimum level, `limit` caps the list, counts per severity cover the full filtered set. Returns `available:false` with an install hint when no server is configured/installed
 
 The LSP registry pools one client per (server, canonical project root), resolves roots from markers (tsconfig/package.json, deno.json(c), go.work/go.mod, composer.json, outermost Cargo `[workspace]`), and shuts idle clients down after 10 min (`lsp.idleTimeoutMs`, negative disables). Deno projects select `deno lsp`.
 

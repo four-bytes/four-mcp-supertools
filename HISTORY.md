@@ -4,6 +4,17 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Incompatible: one name per parameter (#190)
+
+The old names are refused and the refusal names the new one. Released together with the other MCP server.
+
+| Old | New |
+|---|---|
+| `rename_symbol`, `lsp_code_action`, `extract_method` `filePath` | `file_path` |
+| `lsp_references`, `lsp_diagnostics` `max_results` | `limit` |
+| `lsp_diagnostics` `timeout_ms` (milliseconds) | `timeout_s` (**seconds**) |
+
+
 - MCP server: a call with an argument the tool does not declare is refused before anything runs and
   names the right one (#190). Until now it was dropped and the call ran without it.
 

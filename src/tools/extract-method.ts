@@ -521,9 +521,9 @@ export async function extractMethod(input: ExtractMethodInput): Promise<ExtractM
 
 export const extractMethodTool = tool({
   description:
-    'Extract complete statements from a PHP method into a new method. AST-based via tree-sitter-php. Rejects partial statements, return/yield/goto, escaping break/continue, static-method $this use and values that escape the selection. Input: filePath, startLine, endLine, newMethodName, visibility. Output: modifiedContent + parameters or a clear error.',
+    'Extract complete statements from a PHP method into a new method. AST-based via tree-sitter-php. Rejects partial statements, return/yield/goto, escaping break/continue, static-method $this use and values that escape the selection. Input: file_path, startLine, endLine, newMethodName, visibility. Output: modifiedContent + parameters or a clear error.',
   args: {
-    filePath: z.string().describe('Absolute PHP file path'),
+    file_path: z.string().describe('Absolute PHP file path'),
     startLine: z.number().describe('Start line (1-indexed, inclusive)'),
     endLine: z.number().describe('End line (1-indexed, inclusive)'),
     newMethodName: z.string().describe('Name for the new method'),
@@ -533,12 +533,12 @@ export const extractMethodTool = tool({
       .describe('Method visibility'),
   },
   execute: async (args) => {
-    const result = await extractMethod(args);
+    const result = await extractMethod({ ...args, filePath: args.file_path });
     if (!result.success) {
       throw new Error(`extract_method failed: ${result.error}`);
     }
     logDebugEvent('extract_method', {
-      filePath: args.filePath,
+      file_path: args.file_path,
       newMethodName: args.newMethodName,
       visibility: args.visibility ?? 'private',
       parameters: result.parameters ?? [],

@@ -230,7 +230,7 @@ describe('lsp_diagnostics tool — push diagnostics', () => {
 
     const result = parseResult(
       await lspDiagnosticsTool.execute(
-        { file_path: testFile, severity: 'all', max_results: 2 },
+        { file_path: testFile, severity: 'all', limit: 2 },
         mockCtx(testDir)
       )
     );
@@ -476,7 +476,7 @@ describeRustAnalyzer('lsp_diagnostics tool — real rust-analyzer', () => {
     try {
       const result = parseResult(
         await lspDiagnosticsTool.execute(
-          { file_path: file, severity: 'error', timeout_ms: 60000 },
+          { file_path: file, severity: 'error', timeout_s: 60 },
           mockCtx(dir)
         )
       );

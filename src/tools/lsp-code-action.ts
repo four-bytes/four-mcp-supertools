@@ -59,7 +59,7 @@ export interface CodeActionToolContext {
 }
 
 interface CodeActionInput {
-  filePath: string;
+  file_path: string;
   mode?: 'list' | 'apply';
   line?: number;
   column?: number;
@@ -265,12 +265,12 @@ async function executeLspCodeAction(
 ): Promise<ToolResult> {
   const configRoot = directory ?? process.cwd();
 
-  const absPath = resolveInProject(configRoot, args.filePath);
+  const absPath = resolveInProject(configRoot, args.file_path);
   if (!absPath) {
     return jsonResult({
       available: false,
-      file: args.filePath,
-      hint: outsideProjectHint(args.filePath),
+      file: args.file_path,
+      hint: outsideProjectHint(args.file_path),
     });
   }
 
@@ -280,14 +280,14 @@ async function executeLspCodeAction(
   } catch {
     return jsonResult({
       available: false,
-      file: args.filePath,
-      hint: `Could not read file: ${args.filePath}`,
+      file: args.file_path,
+      hint: `Could not read file: ${args.file_path}`,
     });
   }
 
   const range = resolveRange(source, args);
   if ('error' in range) {
-    return jsonResult({ available: false, file: args.filePath, hint: range.error });
+    return jsonResult({ available: false, file: args.file_path, hint: range.error });
   }
 
   const resolved = registry.resolveServer(absPath, { configRoot });
@@ -296,14 +296,14 @@ async function executeLspCodeAction(
     if (!config) {
       return jsonResult({
         available: false,
-        file: args.filePath,
+        file: args.file_path,
         range,
         hint: 'No LSP server configured for this file type. Add a server config for the file extension.',
       });
     }
     return jsonResult({
       available: false,
-      file: args.filePath,
+      file: args.file_path,
       range,
       hint: `LSP server "${config.command[0]}" is not installed.`,
       suggestion: config.installHint ?? `Install the language server for ${config.languageId}`,
@@ -320,14 +320,14 @@ async function executeLspCodeAction(
     currentSignal()?.throwIfAborted();
 
     if (args.mode !== 'apply') {
-      return textResult(describeActions(actions, args.filePath, range));
+      return textResult(describeActions(actions, args.file_path, range));
     }
 
     const selected = selectAction(actions, args);
     if ('error' in selected) {
       return jsonResult({
         available: true,
-        file: args.filePath,
+        file: args.file_path,
         range,
         mode: 'apply',
         applied: false,
@@ -347,7 +347,7 @@ async function executeLspCodeAction(
     if (action.disabled) {
       return jsonResult({
         available: true,
-        file: args.filePath,
+        file: args.file_path,
         range,
         mode: 'apply',
         action: subject,
@@ -402,7 +402,7 @@ async function executeLspCodeAction(
     if (commandEdits.length > 0) await applyEdits(summary, commandEdits, false, configRoot);
 
     logDebugEvent('lsp_code_action.apply', {
-      filePath: args.filePath,
+      filePath: args.file_path,
       range,
       kind: action.kind ?? null,
       title: action.title,
@@ -418,7 +418,7 @@ async function executeLspCodeAction(
 
     return jsonResult({
       available: true,
-      file: args.filePath,
+      file: args.file_path,
       range,
       mode: 'apply',
       action: { ...subject, kind: action.kind ?? null, title: action.title },
@@ -445,7 +445,7 @@ async function executeLspCodeAction(
     currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
-      file: args.filePath,
+      file: args.file_path,
       range,
       mode: args.mode ?? 'list',
       error: err instanceof Error ? err.message : String(err),
@@ -462,7 +462,7 @@ export function createLspCodeActionTool(context: CodeActionToolContext = {}): To
     description:
       'List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic — any language with a registered LSP server. Returns compact path:line references, never full file contents. A stopped apply call may already have written the own edit of the action.',
     args: {
-      filePath: z.string().describe('Absolute file path'),
+      file_path: z.string().describe('Absolute file path'),
       mode: z
         .enum(['list', 'apply'])
         .default('list')

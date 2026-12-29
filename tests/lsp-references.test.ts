@@ -206,7 +206,7 @@ describe('lsp_references tool', () => {
     const ctx = mockCtx(testDir);
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: testFile, line: 1, character: 1, max_results: 50 },
+        { file_path: testFile, line: 1, character: 1, limit: 50 },
         ctx
       )
     );
@@ -229,7 +229,7 @@ describe('lsp_references tool', () => {
 
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: join(testDir, 'link.ts'), line: 1, character: 1, max_results: 50 },
+        { file_path: join(testDir, 'link.ts'), line: 1, character: 1, limit: 50 },
         mockCtx(inner)
       )
     );
@@ -245,7 +245,7 @@ describe('lsp_references tool', () => {
     const ctx = mockCtx(testDir);
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: noServerFile, line: 1, character: 1, max_results: 50 },
+        { file_path: noServerFile, line: 1, character: 1, limit: 50 },
         ctx
       )
     );
@@ -264,7 +264,7 @@ describe('lsp_references tool', () => {
           file_path: join(testDir, 'does-not-exist.ts'),
           line: 1,
           character: 1,
-          max_results: 50,
+          limit: 50,
         },
         ctx
       )
@@ -279,7 +279,7 @@ describe('lsp_references tool', () => {
     // Line 4 returns no references from mock server
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: testFile, line: 4, character: 1, max_results: 50 },
+        { file_path: testFile, line: 4, character: 1, limit: 50 },
         ctx
       )
     );
@@ -295,7 +295,7 @@ describe('lsp_references tool', () => {
     // Pass 1-based: line=2, char=5 → LSP gets line=1, char=4
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: testFile, line: 2, character: 5, max_results: 50 },
+        { file_path: testFile, line: 2, character: 5, limit: 50 },
         ctx
       )
     );
@@ -309,7 +309,7 @@ describe('lsp_references tool', () => {
     const ctx = mockCtx(testDir);
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: testFile, line: 1, character: 1, max_results: 50 },
+        { file_path: testFile, line: 1, character: 1, limit: 50 },
         ctx
       )
     );
@@ -318,7 +318,7 @@ describe('lsp_references tool', () => {
     expect(result.position).toEqual({ line: 1, character: 1 });
   });
 
-  it('truncates results when max_results is exceeded', async () => {
+  it('truncates results when limit is exceeded', async () => {
     // Register many-refs server for .many files
     const { getLspRegistry } = await import('../src/lib/lsp-registry');
     const registry = getLspRegistry();
@@ -334,7 +334,7 @@ describe('lsp_references tool', () => {
     const ctx = mockCtx(testDir);
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: manyFile, line: 1, character: 1, max_results: 10 },
+        { file_path: manyFile, line: 1, character: 1, limit: 10 },
         ctx
       )
     );
@@ -351,7 +351,7 @@ describe('lsp_references tool', () => {
     // Line 1 returns 4 references with specific positions from mock server
     const result = parseResult(
       await lspReferencesTool.execute(
-        { file_path: testFile, line: 1, character: 1, max_results: 50 },
+        { file_path: testFile, line: 1, character: 1, limit: 50 },
         ctx
       )
     );
