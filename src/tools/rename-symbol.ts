@@ -679,6 +679,7 @@ export interface RenameRegistryLike {
     filePath: string,
     configRoot?: string
   ): { command: string[]; installHint?: string; languageId: string } | null;
+  whyUnavailable?(filePath: string, configRoot?: string): string;
 }
 
 export interface RenameToolContext {
@@ -818,7 +819,7 @@ async function executeLspRename(
     return jsonResult({
       available: false,
       file: args.filePath,
-      hint: `LSP server "${config.command[0]}" is not installed.`,
+      hint: `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(absPath, configRoot) ?? 'is not installed'}.`,
       suggestion: config.installHint ?? `Install the language server for ${config.languageId}`,
     });
   }

@@ -32,7 +32,7 @@ process.stdin.on('data', (chunk) => {
       process.stdout.write('Content-Length: ' + Buffer.byteLength(json) + '\\r\\n\\r\\n' + json);
     };
     if (msg.method === 'initialize') {
-      setTimeout(() => send({ capabilities: { hoverProvider: true } }), ${initDelayMs});
+      setTimeout(() => send({ capabilities: { hoverProvider: true, documentSymbolProvider: true } }), ${initDelayMs});
     } else if (msg.method === 'textDocument/documentSymbol') send([]);
     else if (msg.method === 'shutdown') send(null);
     else if (msg.method === 'exit') process.exit(0);
@@ -91,7 +91,7 @@ describe('LSP cancellation', () => {
     first.abort();
     await expect(stopped).rejects.toThrow();
     expect(await kept).toEqual([]);
-    expect(client.capabilities).toEqual({ hoverProvider: true });
+    expect(client.capabilities).toEqual({ hoverProvider: true, documentSymbolProvider: true });
     expect(client.isRunning).toBe(true);
     await client.shutdown();
   }, 8000);

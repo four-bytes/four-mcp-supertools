@@ -344,7 +344,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         return emptyOutput(
           scope,
           workspace ? baseDir : probeFile,
-          `LSP server "${config.command[0]}" is not installed (${config.installHint ?? 'install it to enable diagnostics'}).`
+          `LSP server "${config.command[0]}" ${registry.whyUnavailable?.(probeFile, baseDir) ?? 'is not installed'} (${config.installHint ?? 'install it to enable diagnostics'}).`
         );
       }
 
