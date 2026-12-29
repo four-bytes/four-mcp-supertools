@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- The plugin bundle carries only the version of `package.json` (#199).
+
 - MCP server: a call with an argument the tool does not declare is refused before anything runs and
   names the right one (#190). Until now it was dropped and the call ran without it.
 
