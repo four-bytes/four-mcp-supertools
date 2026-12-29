@@ -9,7 +9,7 @@
  */
 
 import type { ToolDefinition, ToolResult } from '@opencode-ai/plugin';
-import packageJson from '../../package.json';
+import { version } from '../../package.json';
 import type { RegistryLogger } from '../lib/modules/registry';
 import { buildGroupToolMap, buildToolMap } from '../lib/modules/registry';
 import type { McpGroups } from './args';
@@ -31,7 +31,7 @@ import type { CallToolRequest, CallToolResult, Tool } from '@modelcontextprotoco
 
 export const SERVER_NAME = 'four-mcp-supertools';
 /** Read from `package.json` instead of a hand-synced literal, bundled inline. */
-export const SERVER_VERSION = packageJson.version;
+export const SERVER_VERSION = version;
 
 const defaultLogger: RegistryLogger = (level, message) => {
   process.stderr.write(`four-mcp-supertools-mcp: ${level}: ${message}\n`);

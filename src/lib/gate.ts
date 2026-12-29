@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, resolve } from 'node:path';
-import packageJson from '../../package.json';
+import { version } from '../../package.json';
 import { findVendorBinary } from '../tools/lint-file';
 import { detectFramework } from '../tools/run-tests';
 import { findDenoRoot, findTsconfigRoot } from './ts-module';
@@ -62,7 +62,7 @@ export interface GateStamp {
 export type GateVerifyState = 'fresh-green' | 'fresh-red' | 'stale' | 'missing';
 
 /** Honest tool version, bundled from package.json at build time. */
-export const GATE_TOOL_VERSION: string = packageJson.version;
+export const GATE_TOOL_VERSION: string = version;
 
 export const GATE_TOOL_NAME = 'gate_run';
 export const GATE_STAMP_FILE = 'four-gate.json';
