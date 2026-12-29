@@ -843,7 +843,6 @@ function stampStep(step: GateStepResult): GateStepResult {
   };
 }
 
-/** First detail lines of a step that reached its time limit. */
 /** How the auto-detected runners print a failure while they are still running. */
 const FAILURE_MARKERS = [
   /^\s*--- FAIL:|WARNING: DATA RACE/m, // go
@@ -853,6 +852,7 @@ const FAILURE_MARKERS = [
   /^\s*● |^\s*FAIL /m, // jest, vitest
 ];
 
+/** First detail lines of a step that reached its time limit. */
 function timeoutNotice(step: GateStep, timeoutMs: number, output: string): string[] {
   const reported = FAILURE_MARKERS.some((marker) => marker.test(output));
   // Only Go prints every failure as it happens: elsewhere silence proves nothing.
