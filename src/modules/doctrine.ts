@@ -3,9 +3,11 @@
 
 import type { ModuleDefinition } from '../lib/modules/registry';
 
-// Doctrine tools land in a later epic issue (#90).
 export const doctrineModule: ModuleDefinition = {
   id: 'doctrine',
   requires: ['symfony'],
-  tools: async () => ({}),
+  tools: async () => {
+    const { entityDescribeTool } = await import('../tools/entity-describe');
+    return { entity_describe: entityDescribeTool };
+  },
 };

@@ -11,8 +11,8 @@
 - Test: `bun test`
 - Audit: `bun run audit:gate` (last gate step; fails on critical/high advisories; without a registry report it fails with `audit SKIPPED`, never passes)
 
-## Tool Stack (39 tools, grouped into modules)
-Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `gate_run`, `gate_verify`, `lint_file`, `run_tests`), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core); `doctrine` is reserved for a later issue. `gate` is separate from `core`; auto mode includes both, and opencode's tool set is unchanged. See `src/lib/modules/` and `src/modules/`.
+## Tool Stack (40 tools, grouped into modules)
+Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `gate_run`, `gate_verify`, `lint_file`, `run_tests`), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `doctrine` (`entity_describe`), `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core). `gate` is separate from `core`; auto mode includes both, and opencode's tool set is unchanged. See `src/lib/modules/` and `src/modules/`.
 
 ### File Editing (2 tools)
 - `batch_edit` — grep→replace across N files. Saves ~80% tokens vs. grep→read→edit×N
@@ -49,6 +49,9 @@ The LSP registry pools one client per (server, canonical project root), resolves
 - `symfony_service` — service id/class/partial/tag lookup: class, arguments, tags, alias and decorator chain. Runtime `debug:container --format=json`; static `config/services.*` fallback marked `source: static, incomplete: true`
 - `symfony_events` — event listeners sorted by priority (`class::method prio`). Runtime `debug:event-dispatcher --format=json`; static tag + `getSubscribedEvents()` fallback marked incomplete
 - `twig_blocks` — Twig override chain for a block or template: `extends`, `block`, `parent()`, `use`, `embed`, `include` with `path:line`. Auto-detects custom inheritance tags from project Twig extensions and honours `.supertools.json` `twig.tags`; runtime `debug:twig --format=json`; static `config/packages/twig.*` fallback marked incomplete; tolerant scanner reports unknown tags. In Shopware projects (shopware module active) a Storefront adapter maps `sw_extends`/`sw_include` (plus `sw_embed`/`sw_use`) onto the built-in semantics, treats every other `sw_*` tag as known, and resolves the storefront → plugin → theme view chain from the Shopware resolver; optional `theme` (name/technical name) and `salesChannel` (hex id) args filter the chain
+
+### Doctrine (1 tool, `doctrine` module)
+- `entity_describe` — fields, types, flags, associations with owning/inverse side, table and indexes of one entity, found by class, short name or table. Runtime `doctrine:mapping:describe --format=json`; `#[ORM\…]` attribute fallback marked incomplete
 
 ### Shopware (2 tools)
 - `sw6_plugin` — Shopware 6 plugins. `mode: list` reports state and load order; `mode: overview` lists what one plugin registers (services, scheduled tasks, subscribers, entities, migrations, admin modules, Twig overrides) with `path:line` and a `sw6_theme` pointer for theme plugins; `mode: lifecycle` plans or runs the console sequence (`plugin:install|activate|deactivate|update|uninstall|refresh` + `cache:clear`, plus `theme:compile` for theme state changes). Lifecycle is a dry run unless `confirm: true`; uninstall keeps user data unless `keepUserData: false`.
