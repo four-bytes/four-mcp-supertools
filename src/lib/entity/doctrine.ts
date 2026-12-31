@@ -194,7 +194,9 @@ async function describeWith(
       return result;
     },
   });
-  const mapped = [...listing.matchAll(/\[(?:OK|FAIL)\]\s+([\w\\]+)/g)].map((match) => match[1]!);
+  const mapped = [...listing.matchAll(/\[(?:OK|FAIL)\]\s+([\p{L}\p{N}_\\]+)/gu)].map(
+    (match) => match[1]!
+  );
   let why = info.ok ? '' : cause(info);
 
   const names = [...new Set([...mapped, ...statics.map((entity) => entity.class)])];
