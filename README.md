@@ -86,7 +86,7 @@ line and the gate: [claude-plugin/README.md](claude-plugin/README.md).
 
 The plugin registers up to **40 tools**, grouped into selectable modules (see
 [Modules](#modules)). The default `"modules": "auto"` registers every tool that
-applies to the project — 24 for a Symfony PHP project, plus 6 Terminal Lab tools
+applies to the project — 24 for a Symfony PHP project (25 with Doctrine), plus 6 Terminal Lab tools
 when a TUI is detected and 6 Image Lab tools when golden PNG snapshots are
 detected (or via explicit `"modules": ["imagelab"]`). This table mirrors the
 authoritative tool stack in [AGENTS.md](AGENTS.md).
@@ -157,11 +157,16 @@ A worktree or allowed folder passed as `directory` brings its own `.supertools.j
 | **`symfony_service`** | Service by id/class/partial/tag: class, arguments, tags, decorator chain |
 | **`symfony_events`**  | Event listeners sorted by priority (`class::method prio`)                |
 | **`twig_blocks`**     | Twig override chain for a block/template with `path:line`                |
-| **`entity_describe`** | Doctrine entity: fields, associations, table, indexes |
 
 All three call `bin/console` (`debug:container` / `debug:event-dispatcher` /
 `debug:twig` with `--format=json`) and fall back to static config with
 `source: "static", incomplete: true` when the console cannot run.
+
+### Doctrine (1)
+
+| Tool                  | Description                                           |
+| --------------------- | ----------------------------------------------------- |
+| **`entity_describe`** | Doctrine entity: fields, associations, table, indexes |
 
 ### Shopware (2)
 

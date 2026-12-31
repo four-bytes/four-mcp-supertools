@@ -2,20 +2,10 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { tool } from '@opencode-ai/plugin';
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
 import { logDebugEvent } from '../lib/debug-logger';
 import { describeDoctrineEntity } from '../lib/entity/doctrine';
 import { renderEntity } from '../lib/entity/model';
 import { detectFramework } from '../lib/framework/detect';
-
-/** A Doctrine project need not be a Symfony one: then there is no console. */
-function composerRoot(start: string): string | null {
-  for (let dir = resolve(start); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, 'composer.json'))) return dir;
-    if (dirname(dir) === dir) return null;
-  }
-}
 
 export const entityDescribeTool = tool({
   description:
@@ -31,8 +21,8 @@ export const entityDescribeTool = tool({
 
   async execute(args, ctx) {
     const start = (args.directory as string | undefined) ?? ctx.directory;
-    const framework = detectFramework(start);
-    const root = framework.root ?? composerRoot(start);
+    // `root` is the nearest composer.json, whether or not it is a Symfony project.
+    const { root, consolePath } = detectFramework(start);
     if (!root) {
       return {
         title: 'Entity',
@@ -43,7 +33,7 @@ export const entityDescribeTool = tool({
 
     const result = await describeDoctrineEntity(args.entity, {
       root,
-      consolePath: framework.consolePath,
+      consolePath,
     });
     logDebugEvent('entity_describe.complete', { root, found: result.found });
 

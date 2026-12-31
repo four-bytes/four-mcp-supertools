@@ -2,6 +2,8 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeDoctrineEntity, fromConsoleJson } from '../src/lib/entity/doctrine';
 import { renderEntity } from '../src/lib/entity/model';
@@ -131,5 +133,91 @@ describe('entity_describe (Doctrine)', () => {
       'OneToOne',
       'ToMany',
     ]);
+  });
+});
+
+/** A throwaway project: `files` maps a path to its content. */
+async function inProject(
+  files: Record<string, string>,
+  query: string,
+  console?: ConsoleRunner
+): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'entity-'));
+  try {
+    mkdirSync(join(dir, 'src'));
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'console'), '');
+    const composer = JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'src/' } } });
+    for (const [path, content] of Object.entries({ 'composer.json': composer, ...files })) {
+      writeFileSync(join(dir, path), content);
+    }
+    const result = await describeDoctrineEntity(query, {
+      root: dir,
+      consolePath: console ? join(dir, 'bin', 'console') : null,
+      runner: console,
+    });
+    return result.found
+      ? renderEntity(result.entity)
+      : `${result.reason} | ${result.matches.join(' ')}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const NODE = `<?php
+namespace App;
+use Doctrine\\DBAL\\Types\\Types;
+use Doctrine\\ORM\\Mapping as ORM;
+#[ORM\\Entity]
+#[ORM\\Index(columns: ['a', // first
+  'b'])]
+class Node {
+  #[ORM\\Column(type: Types::DATETIME_MUTABLE)] private $at;
+  #[ORM\\ManyToOne] private ?self $parent = null;
+}`;
+
+describe('entity_describe (Doctrine, difficult input)', () => {
+  it('reads comments in arrays, mutable type constants and self targets', async () => {
+    const out = await inProject({ 'src/Node.php': NODE }, 'Node');
+
+    expect(out).toContain('(unnamed): a, b');
+    expect(out).toContain('at: datetime\n');
+    expect(out).toContain('parent: ManyToOne → App\\Node');
+  });
+
+  it('survives a broken composer.json and names a file that does not parse', async () => {
+    expect(await inProject({ 'composer.json': '{ broken' }, 'Node')).toContain('no entity');
+    const out = await inProject(
+      {
+        'src/Node.php': NODE,
+        'src/Bad.php': '<?php use Doctrine\\ORM\\Mapping as ORM; #[ORM\\Entity] class {',
+      },
+      'Nod'
+    );
+    expect(out).toContain('src/Bad.php has a PHP syntax error');
+  });
+
+  it('still asks describe when one mapping is faulty, and reports the real error', async () => {
+    const faulty =
+      (describeExit: number): ConsoleRunner =>
+      async (cmd) =>
+        cmd[1] === 'doctrine:mapping:info'
+          ? { exitCode: 1, stdout: ' [OK]   App\\Xml\n [FAIL] App\\Other\n', stderr: '' }
+          : {
+              exitCode: describeExit,
+              stdout: JSON.stringify({
+                name: 'App\\Xml',
+                identifier: ['id'],
+                generatorType: 4,
+                fieldMappings: { id: { type: 'integer' } },
+              }),
+              stderr:
+                'In Thing.php line 9:\n\n  Unknown column type "x"\n\n\ndoctrine:mapping:describe [--em EM] <entityName>\n',
+            };
+
+    expect(await inProject({}, 'Xml', faulty(0))).toContain('id: integer [id, generated]');
+    const failed = await inProject({}, 'Xml', faulty(1));
+    expect(failed).toContain('Unknown column type');
+    expect(failed).not.toContain('[--em');
   });
 });

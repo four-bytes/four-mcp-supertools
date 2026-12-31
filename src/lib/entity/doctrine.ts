@@ -7,9 +7,16 @@
  * attributes when the console cannot answer.
  */
 
-import { runConsole, runConsoleJson, type ConsoleRunner } from '../framework/console';
+import { relative } from 'node:path';
+import {
+  defaultConsoleRunner,
+  runConsole,
+  runConsoleJson,
+  type ConsoleRunner,
+} from '../framework/console';
 import { describeStatic, findStaticEntities, type StaticEntity } from './doctrine-static';
 import { shortName, type AssociationKind, type EntityAssociation, type EntityModel } from './model';
+import { PhpClasses } from './php-class';
 
 export interface DescribeOptions {
   root: string;
@@ -84,6 +91,10 @@ export function fromConsoleJson(data: unknown): EntityModel {
         type: String(field.type),
         flags: [
           ...(identifier.includes(name) ? ['id'] : []),
+          // 5 is ClassMetadata::GENERATOR_TYPE_NONE.
+          ...(identifier.includes(name) && raw.generatorType && raw.generatorType !== 5
+            ? ['generated']
+            : []),
           ...(['length', 'precision', 'scale'] as const).flatMap((key) =>
             field[key] ? [`${key} ${String(field[key])}`] : []
           ),
@@ -142,39 +153,65 @@ function select(query: string, classes: string[], statics: StaticEntity[]): stri
   );
 }
 
+/** The telling lines of a console error: Symfony puts the command synopsis after them. */
+function cause(failure: { reason: string; message: string }): string {
+  const lines = failure.message
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !/^In .+ line \d+:$/.test(line) && !/^doctrine:[\w:]+ \[/.test(line));
+  return `${failure.reason}: ${lines.slice(0, 2).join(' ')}`;
+}
+
 export async function describeDoctrineEntity(
   query: string,
   options: DescribeOptions
 ): Promise<DescribeResult> {
-  const statics = await findStaticEntities(options.root);
-  const consoleOptions = { runner: options.runner, timeoutMs: options.timeoutMs };
-  const info = await runConsole(
-    options.consolePath ?? null,
-    ['doctrine:mapping:info'],
-    consoleOptions
-  );
-  const mapped = info.ok
-    ? [...info.stdout.matchAll(/\[(?:OK|FAIL)\]\s+(\S+)/g)].map((match) => match[1]!)
-    : [];
-  let why = info.ok ? '' : `${info.reason}: ${info.message.split('\n').at(-1)}`;
+  const classes = new PhpClasses(options.root);
+  try {
+    return await describeWith(classes, query, options);
+  } finally {
+    classes.release();
+  }
+}
 
-  const classes = [...new Set([...mapped, ...statics.map((entity) => entity.class)])];
-  const matches = select(query, classes, statics);
+async function describeWith(
+  classes: PhpClasses,
+  query: string,
+  options: DescribeOptions
+): Promise<DescribeResult> {
+  const statics = await findStaticEntities(classes);
+  const unparsed = [...classes.broken].map(
+    (path) => `${relative(options.root, path)} has a PHP syntax error`
+  );
+  // `mapping:info` exits 1 as soon as one mapping is faulty, but still lists them all.
+  let listing = '';
+  const consoleOptions = { runner: options.runner, timeoutMs: options.timeoutMs };
+  const info = await runConsole(options.consolePath ?? null, ['doctrine:mapping:info'], {
+    ...consoleOptions,
+    runner: async (cmd, opts) => {
+      const result = await (options.runner ?? defaultConsoleRunner)(cmd, opts);
+      listing = result.stdout;
+      return result;
+    },
+  });
+  const mapped = [...listing.matchAll(/\[(?:OK|FAIL)\]\s+([\w\\]+)/g)].map((match) => match[1]!);
+  let why = info.ok ? '' : cause(info);
+
+  const names = [...new Set([...mapped, ...statics.map((entity) => entity.class)])];
+  const matches = select(query, names, statics);
   if (matches.length !== 1) {
-    return {
-      found: false,
-      reason: matches.length
-        ? `"${query}" names more than one entity`
-        : `no entity "${query}"${why ? ` (console: ${why})` : ''}`,
-      matches: matches.length ? matches : closest(query, classes),
-    };
+    const notes = [...(why ? [`console: ${why}`] : []), ...unparsed];
+    const reason = matches.length
+      ? `"${query}" names more than one entity`
+      : `no entity "${query}"${notes.length ? ` (${notes.join('; ')})` : ''}`;
+    return { found: false, reason, matches: matches.length ? matches : closest(query, names) };
   }
 
   const name = matches[0]!;
   const fromSource = statics.find((entity) => entity.class === name);
-  const attributes = fromSource ? await describeStatic(options.root, fromSource) : null;
+  const attributes = fromSource ? await describeStatic(classes, fromSource) : null;
 
-  if (info.ok) {
+  if (info.ok || mapped.includes(name)) {
     const described = await runConsoleJson(
       options.consolePath ?? null,
       ['doctrine:mapping:describe', name],
@@ -190,16 +227,13 @@ export async function describeDoctrineEntity(
       if (attributes?.location) entity.location = attributes.location;
       return { found: true, entity };
     }
-    why = `${described.reason}: ${described.message.split('\n').at(-1)}`;
+    why = cause(described);
   }
 
   if (!attributes) {
-    return {
-      found: false,
-      reason: `${name} has no attribute mapping (console: ${why})`,
-      matches: [],
-    };
+    const reason = `${name} has no attribute mapping (console: ${why})`;
+    return { found: false, reason, matches: [] };
   }
-  attributes.notes.push(`console: ${why}`);
+  attributes.notes.push(`console: ${why}`, ...unparsed);
   return { found: true, entity: attributes };
 }
