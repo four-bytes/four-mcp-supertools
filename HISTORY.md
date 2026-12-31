@@ -4,6 +4,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `bun install` works without access to non-public repositories: the Claude plugin check and sync scripts are self-contained again (#201).
 - The plugin bundle carries only the version of `package.json` (#199).
 
 - MCP server: a call with an argument the tool does not declare is refused before anything runs and
@@ -73,9 +74,9 @@ The old names are refused and the refusal names the new one. Released together w
 ## [0.22.3] - 2026-12-21
 
 ### Changed
-- Claude plugin scripts are now thin wrappers around the shared `@four-bytes/four-ai-coreset/claude-plugin` v0.2.1 library (#206), added as a `git+ssh` devDependency: `scripts/check-claude-plugin.ts` imports `checkPluginLive` and `runSelftestLive` with explicit options (plugin dir, `listToolsFormat: 'names'`, expected launch, tool vector `tests/fixtures/claude-plugin-tools.txt`, `--list-tools` args, bundle files, live session) and `scripts/sync-claude-plugin.ts` calls `syncBundle`. The duplicated check/sync/selftest logic was removed; no check was dropped (the library adds an `env` check, the `--list-tools` vector check and additional live-session checks).
-- Plugin bundle resynced for 0.22.3 (`claude-plugin/server/BUNDLE.json`: version 0.22.3, commit `ec828bf`, new `mcp.js` hash); the `mcp.js` difference is the embedded `package.json` metadata only (version and the new devDependency), the wasm hashes are unchanged.
-- `claude-plugin/.claude-plugin/plugin.json` version 0.22.3; docs note the wrapper scripts and the shared library.
+- Claude plugin scripts became thin wrappers around a shared library (#206); reverted by #201.
+- Plugin bundle resynced for 0.22.3 (`claude-plugin/server/BUNDLE.json`: version 0.22.3, commit `ec828bf`, new `mcp.js` hash); the `mcp.js` difference is the embedded `package.json` metadata only (version and dependency list), the wasm hashes are unchanged.
+- `claude-plugin/.claude-plugin/plugin.json` version 0.22.3; docs updated.
 
 ## [0.22.2] - 2026-12-20
 
