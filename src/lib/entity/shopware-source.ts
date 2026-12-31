@@ -7,7 +7,7 @@
  * here reads text; nothing is parsed or run.
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { ConsoleRunner } from '../framework/console';
 import { listPlugins } from '../shopware/plugins';
@@ -81,7 +81,8 @@ export function openProject(classes: PhpClasses): Package[] {
   for (const base of ['custom/plugins', 'custom/static-plugins']) {
     const dir = join(classes.root, base);
     for (const name of existsSync(dir) ? readdirSync(dir) : []) {
-      local.add(name);
+      // The directory scans skip links, so a linked plugin is only read as a package.
+      if (lstatSync(join(dir, name)).isDirectory()) local.add(name);
       const autoload = readJson(join(dir, name, 'composer.json'))?.autoload;
       classes.addAutoload(join(dir, name), (autoload as { 'psr-4'?: unknown })?.['psr-4']);
     }
@@ -241,7 +242,9 @@ export async function findExtensions(
     phpFiles(dir, wanted, files);
     for (const path of files) {
       if (!EXTENDS.test(readFileSync(path, 'utf8'))) continue;
-      extensions.set(path, { path, origin, active });
+      // The same file can be reached directly and through a link: keep the first.
+      const real = realpathSync(path);
+      if (!extensions.has(real)) extensions.set(real, { path, origin, active });
     }
   }
   return { extensions: [...extensions.values()], notes };

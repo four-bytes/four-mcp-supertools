@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { renderEntity } from '../src/lib/entity/model';
@@ -278,6 +278,25 @@ describe('entity_describe (Shopware DAL, further sources)', () => {
 
     expect(out).toContain('custom/plugins/AlphaPlugin/src/TwiceDefinition.php');
     expect(out).not.toContain('createdAt');
+  });
+
+  it('reads a linked plugin once, whether it is found by the link or the package', async () => {
+    write('packages/delta/src/WidgetExtension.php', extension('Delta', byNameMethod));
+    symlinkSync(join(root, 'packages/delta'), join(root, 'custom/plugins/DeltaPlugin'));
+    symlinkSync(join(root, 'packages/delta'), join(root, 'vendor/invented/delta'));
+    const installed = JSON.parse(
+      readFileSync(join(root, 'vendor/composer/installed.json'), 'utf8')
+    );
+    installed.packages.push({
+      type: 'shopware-platform-plugin',
+      'install-path': '../invented/delta',
+      extra: { 'shopware-plugin-class': 'Invented\\Delta\\DeltaPlugin' },
+    });
+    write('vendor/composer/installed.json', JSON.stringify(installed));
+
+    const out = await text('widget');
+
+    expect(out.match(/deltaCode/g)).toHaveLength(1);
   });
 
   it('answers for a file that does not parse, and says so', async () => {
