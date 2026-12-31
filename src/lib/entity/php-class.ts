@@ -8,7 +8,7 @@
 
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import type { Node, Tree } from 'web-tree-sitter';
 import { readComposer } from '../modules/detect';
 import { childByType, namedChildren, nodeText, parsePhp, walkNodes } from '../php-parser';
@@ -82,9 +82,19 @@ function extract(path: string, source: string, tree: Tree): ClassFile | null {
   };
 }
 
+/** A composer `psr-4` section as `[prefix, directory]` pairs. */
+function psr4Entries(map: unknown): [string, string][] {
+  const entries = Object.entries((map ?? {}) as Record<string, string | string[]>);
+  return entries.flatMap(([prefix, dirs]) =>
+    [dirs].flat().map((dir): [string, string] => [prefix, String(dir)])
+  );
+}
+
 export class PhpClasses {
   /** `[namespace prefix, directory]` of the project's own autoload sections. */
   readonly psr4: [string, string][];
+  /** Further maps to look classes up in, such as those of installed packages. */
+  private readonly extra: [string, string][] = [];
   /** Files that do not parse completely. */
   readonly broken = new Set<string>();
   private trees: Tree[] = [];
@@ -95,16 +105,20 @@ export class PhpClasses {
       { 'psr-4'?: Record<string, string | string[]> } | undefined
     >;
     this.psr4 = ['autoload', 'autoload-dev'].flatMap((key) =>
-      Object.entries(composer[key]?.['psr-4'] ?? {}).flatMap(([prefix, dirs]) =>
-        [dirs].flat().map((dir): [string, string] => [prefix, String(dir)])
-      )
+      psr4Entries(composer[key]?.['psr-4'])
     );
   }
 
+  /** Makes the classes of a package below `dir` findable, without listing them as own. */
+  addAutoload(dir: string, map: unknown): void {
+    for (const [prefix, sub] of psr4Entries(map)) this.extra.push([prefix, resolve(dir, sub)]);
+  }
+
   pathOf(fqcn: string): string | null {
-    for (const [prefix, dir] of this.psr4) {
+    for (const [prefix, dir] of [...this.psr4, ...this.extra]) {
       if (!fqcn.startsWith(prefix)) continue;
-      const file = join(this.root, dir, `${fqcn.slice(prefix.length).replaceAll('\\', '/')}.php`);
+      const rest = `${fqcn.slice(prefix.length).replaceAll('\\', '/')}.php`;
+      const file = resolve(this.root, dir, rest);
       if (existsSync(file)) return file;
     }
     return null;

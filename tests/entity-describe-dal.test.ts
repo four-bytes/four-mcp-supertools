@@ -61,10 +61,10 @@ class WidgetExtension extends EntityExtension
 }
 `;
 
-const byName = extension(
-  'Alpha',
-  'public function getEntityName(): string { return WidgetDefinition::ENTITY_NAME; }'
-);
+const byNameMethod =
+  'public function getEntityName(): string { return WidgetDefinition::ENTITY_NAME; }';
+const byName = extension('Alpha', byNameMethod);
+const CORE = { 'Shopware\\Core\\': 'vendor/shopware/core/' };
 const byClass = extension(
   'Beta',
   'public function getDefinitionClass(): string { return WidgetDefinition::class; }'
@@ -93,6 +93,9 @@ beforeAll(() => {
   }
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const dal = (name: string, body: string): string =>
+  `<?php\nnamespace Invented\\More;\n\nuse Shopware\\Core\\Content\\Widget\\WidgetDefinition;\n\nclass ${name}\n{\n${body}\n}\n`;
 
 /** Alpha is active, Beta is not; the list carries no paths, like a text table. */
 const runner: ConsoleRunner = async () => ({
@@ -128,7 +131,7 @@ describe('entity_describe (Shopware DAL)', () => {
     expect(out).toContain(
       'makerId (maker_id): Fk → Shopware\\Core\\Content\\Widget\\MakerDefinition [ApiAware]'
     );
-    expect(out).toContain('makerVersionId: ReferenceVersion');
+    expect(out).toContain('makerVersionId (maker_version_id): ReferenceVersion');
     expect(out).toContain("config: Json [Runtime(['id'])]");
     expect(out).not.toContain('inner');
     expect(out).toContain('name: Translated');
@@ -156,5 +159,103 @@ describe('entity_describe (Shopware DAL)', () => {
 
   it('offers close names for an unknown entity', async () => {
     expect(await text('widgt')).toBe('no entity "widgt" | widget');
+  });
+});
+
+describe('entity_describe (Shopware DAL, further sources)', () => {
+  beforeAll(() => {
+    write(
+      'src/BulkExtension.php',
+      dal(
+        'BulkExtension extends BulkEntityExtension',
+        `public function collect(): \\Generator {
+          yield WidgetDefinition::ENTITY_NAME => [new StringField('bulk_code', 'bulkCode')];
+          yield 'other' => [new StringField('foreign', 'foreign')];
+        }`
+      )
+    );
+    write(
+      'src/ConstantExtension.php',
+      dal(
+        'ConstantExtension extends EntityExtension',
+        `private const TARGET = 'widget';
+        private const LINK = 'linked';
+        public function extendFields(FieldCollection $c): void {
+          $c->add(new OneToManyAssociationField(self::LINK . 'Items', Item::class, 'widget_id'));
+          if (Feature::isActive('x')) { $c->add(new BoolField('flagged', 'flagged')); }
+        }
+        public function getEntityName(): string { return self::TARGET; }`
+      )
+    );
+    // A plugin that composer installed, outside custom/plugins.
+    write(
+      'vendor/composer/installed.json',
+      JSON.stringify({
+        packages: [
+          {
+            type: 'shopware-platform-plugin',
+            'install-path': '../invented/gamma',
+            autoload: { 'psr-4': { 'Invented\\Gamma\\': 'src/' } },
+            extra: { 'shopware-plugin-class': 'Invented\\Gamma\\GammaPlugin' },
+          },
+        ],
+      })
+    );
+    write('vendor/invented/gamma/src/WidgetExtension.php', extension('Gamma', byNameMethod));
+    write(
+      'src/WidgetLinkDefinition.php',
+      dal(
+        'WidgetLinkDefinition extends MappingEntityDefinition',
+        `public function getEntityName(): string { return 'widget' . '_link'; }
+        protected function defineFields(): FieldCollection {
+          return new FieldCollection([new FkField('widget_id', 'widgetId', WidgetDefinition::class)]);
+        }`
+      )
+    );
+    write(
+      'src/WidgetTextDefinition.php',
+      dal(
+        'WidgetTextDefinition extends EntityTranslationDefinition',
+        `public function getEntityName(): string { return 'widget_text'; }
+        public function getParentDefinitionClass(): string { return WidgetDefinition::class; }
+        protected function defineFields(): FieldCollection {
+          return new FieldCollection([new StringField('label', 'label')]);
+        }`
+      )
+    );
+    write(
+      'src/BrokenDefinition.php',
+      `<?php\nclass BrokenDefinition { public function getEntityName(): string { return 'broken'; }\n function defineFields( { `
+    );
+  });
+
+  it('reads bulk extensions, constants and composer plugins', async () => {
+    const out = await text('widget');
+
+    expect(out).toContain('bulkCode (bulk_code): String [from project]');
+    expect(out).not.toContain('foreign');
+    expect(out).toContain('linkedItems: OneToMany → Invented\\More\\Item');
+    expect(out).toContain('flagged: Bool [conditional, from project]');
+    expect(out).toContain('from GammaPlugin, active state unknown');
+  });
+
+  it('adds no timestamps to a mapping, and the keys to a translation', async () => {
+    const mapping = await text('widget_link');
+    expect(mapping).toContain('widgetId (widget_id): Fk');
+    expect(mapping).not.toContain('createdAt');
+
+    // The parent is found through the autoload map of an installed package.
+    write('composer.json', JSON.stringify({ autoload: { 'psr-4': CORE } }));
+    const translation = await text('widget_text');
+    expect(translation).toContain('widgetId (widget_id): Fk →');
+    expect(translation).toContain('widgetVersionId (widget_version_id): ReferenceVersion');
+    expect(translation).toContain('languageId (language_id): Fk → language');
+    expect(translation).toContain('widget: ManyToOne →');
+  });
+
+  it('answers for a file that does not parse, and says so', async () => {
+    const out = await text('broken');
+
+    expect(out).toContain('syntax error');
   });
 });
