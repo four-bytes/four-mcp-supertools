@@ -19,12 +19,7 @@ import type { Diagnostic, LspClient } from './lsp-client';
  * or with `takePull` as `pulled` as soon as its answer is there.
  */
 export type CheckState =
-  | 'checked'
-  | 'pulled'
-  | 'unconfirmed'
-  | 'indexing'
-  | 'timeout'
-  | 'unavailable';
+  'checked' | 'pulled' | 'unconfirmed' | 'indexing' | 'timeout' | 'unavailable';
 
 export interface ChangedDocument {
   uri: string;

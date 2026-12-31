@@ -31,7 +31,7 @@ const NOTES: Readonly<Record<string, string>> = {
 export function assertKnownArguments(
   definition: ToolDefinition,
   rawArguments: unknown,
-  alsoKnown: readonly string[] = [],
+  alsoKnown: readonly string[] = []
 ): void {
   if (typeof rawArguments !== 'object' || rawArguments === null) return;
   const declared = Object.keys(definition.args);
@@ -40,7 +40,7 @@ export function assertKnownArguments(
     .filter((key) => !known.includes(key))
     .map((key) => {
       const hint = (Object.hasOwn(NAME_HINTS, key) ? NAME_HINTS[key]! : []).find((name) =>
-        declared.includes(name),
+        declared.includes(name)
       );
       const note = hint && Object.hasOwn(NOTES, key) ? ` (${NOTES[key]})` : '';
       return `unknown argument "${key}"${hint ? `, did you mean "${hint}"?${note}` : ''}`;

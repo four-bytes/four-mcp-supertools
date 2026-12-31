@@ -87,7 +87,9 @@ export const batchPatchTool = tool({
     logDebugEvent('batch_patch.complete', { applied: applied.length, failed: failed.length });
     return {
       title: applied.length > 0 ? `Patched ${applied.length} file(s)` : 'Batch patch',
-      output: `Applied: ${applied.length}, Failed: ${failed.length}\n${[...applied.map((f) => `  ✓ ${f}`), ...failed.map((f) => `  ✗ ${f.file}: ${f.error}`)].join('\n')}` + (await diagnosticsAfterWrite(applied, ctx)),
+      output:
+        `Applied: ${applied.length}, Failed: ${failed.length}\n${[...applied.map((f) => `  ✓ ${f}`), ...failed.map((f) => `  ✗ ${f.file}: ${f.error}`)].join('\n')}` +
+        (await diagnosticsAfterWrite(applied, ctx)),
       metadata: { applied, failed },
     };
   },

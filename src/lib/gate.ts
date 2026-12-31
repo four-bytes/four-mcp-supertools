@@ -858,12 +858,12 @@ function timeoutNotice(step: GateStep, timeoutMs: number, output: string): strin
   // Only Go prints every failure as it happens: elsewhere silence proves nothing.
   const silence = step.command[0] === 'go' ? 'no test failure was reported up to then' : '';
   return [
-    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms${
-      [reported ? 'the output up to then already reports failures' : silence]
-        .filter(Boolean)
-        .map((note) => `; ${note}`)
-        .join('')
-    }.`,
+    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms${[
+      reported ? 'the output up to then already reports failures' : silence,
+    ]
+      .filter(Boolean)
+      .map((note) => `; ${note}`)
+      .join('')}.`,
     'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).',
   ];
 }
