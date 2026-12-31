@@ -110,7 +110,7 @@ Scripts (run from repo root):
 - `bun run check:claude-plugin` (`scripts/check-claude-plugin.ts`) — static manifest/`.mcp.json`/BUNDLE checks with per-file hashes, freshness against a fresh build, the `--list-tools` names, live stdio sessions and `gate_verify` on a temp git repo (`missing`).
 - `bun scripts/check-claude-plugin.ts --selftest` — four negative copies (tampered bundle, absolute `args[0]`, `--groups auto`, extra `--root`) must fail with their markers.
 
-The repo gate is pinned in root `.supertools.json` with explicit `gate.steps` (lockfile, lint, typecheck, `claude-plugin` → `bun run check:claude-plugin`, tests), so a stale bundle blocks `gate_run`.
+The repo gate is pinned in root `.supertools.json` with explicit `gate.steps` (lockfile, lint, typecheck, tests, audit). The plugin check is not one of them: the bundle changes with a release only, see `RELEASE.md`.
 
 ## Dependencies
 - `@opencode-ai/plugin` 1.15.13 (exact pin)
