@@ -90,6 +90,8 @@ function addBaseFields(model: EntityModel, classes: PhpClasses, file: ClassFile)
   const base = /\bclass\s+\w+\s+extends\s+\\?([\w\\]+)/.exec(file.source)?.[1] ?? '';
   if (base.endsWith('MappingEntityDefinition')) return;
   if (base.endsWith('EntityTranslationDefinition')) addTranslationBase(model, classes, file);
+  // Some definitions switch the timestamps off.
+  if (/function\s+defaultFields\s*\([^)]*\)[^{]*\{\s*return\s*\[\s*\];/.test(file.source)) return;
   for (const [name, column] of [
     ['createdAt', 'created_at'],
     ['updatedAt', 'updated_at'],

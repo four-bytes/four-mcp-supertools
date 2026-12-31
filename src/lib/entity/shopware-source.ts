@@ -72,16 +72,21 @@ function installedPlugins(classes: PhpClasses): Package[] {
   return plugins;
 }
 
-/** Sets up class lookup for the project and returns its composer plugins. */
+/**
+ * Sets up class lookup for the project and returns its composer plugins. A
+ * package that also lies in custom/ is left out: that copy is the one worked on.
+ */
 export function openProject(classes: PhpClasses): Package[] {
+  const local = new Set<string>();
   for (const base of ['custom/plugins', 'custom/static-plugins']) {
     const dir = join(classes.root, base);
     for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+      local.add(name);
       const autoload = readJson(join(dir, name, 'composer.json'))?.autoload;
       classes.addAutoload(join(dir, name), (autoload as { 'psr-4'?: unknown })?.['psr-4']);
     }
   }
-  return installedPlugins(classes);
+  return installedPlugins(classes).filter((plugin) => !local.has(plugin.name));
 }
 
 export function phpFiles(dir: string, wanted: (name: string) => boolean, out: string[]): void {
@@ -179,12 +184,17 @@ export function findDefinitions(classes: PhpClasses): Definition[] {
   }
 
   const out: Definition[] = [];
-  for (const path of new Set(files)) {
+  // A plugin can lie in custom/ and again, or linked, in vendor/: one class, the project's copy first.
+  const seen = new Set<string>();
+  for (const path of files) {
     const source = readFileSync(path, 'utf8');
     if (!source.includes('function defineFields')) continue;
     const name = /^(?:final\s+)?class\s+(\w+)/m.exec(source)?.[1];
     const entity = entityName(classes, source);
-    if (name && entity) out.push({ class: resolveInSource(source, name), entity, path });
+    const found = name ? resolveInSource(source, name) : null;
+    if (!found || !entity || seen.has(found)) continue;
+    seen.add(found);
+    out.push({ class: found, entity, path });
   }
   return out.sort((a, b) => a.class.localeCompare(b.class));
 }

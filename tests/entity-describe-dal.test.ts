@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { renderEntity } from '../src/lib/entity/model';
@@ -251,6 +251,33 @@ describe('entity_describe (Shopware DAL, further sources)', () => {
     expect(translation).toContain('widgetVersionId (widget_version_id): ReferenceVersion');
     expect(translation).toContain('languageId (language_id): Fk → language');
     expect(translation).toContain('widget: ManyToOne →');
+  });
+
+  it('finds a plugin once that is also installed as a package', async () => {
+    const source = dal(
+      'TwiceDefinition extends EntityDefinition',
+      `public function getEntityName(): string { return 'twice'; }
+      public function defaultFields(): array { return []; }
+      protected function defineFields(): FieldCollection { return new FieldCollection([]); }`
+    );
+    write('custom/plugins/AlphaPlugin/src/TwiceDefinition.php', source);
+    write('vendor/invented/gamma/src/TwiceDefinition.php', source);
+    // Another version of a plugin that lies in custom/, installed as a package too.
+    const installed = JSON.parse(
+      readFileSync(join(root, 'vendor/composer/installed.json'), 'utf8')
+    );
+    installed.packages.push({
+      type: 'shopware-platform-plugin',
+      'install-path': '../invented/alpha',
+      extra: { 'shopware-plugin-class': 'Invented\\Alpha\\AlphaPlugin' },
+    });
+    write('vendor/composer/installed.json', JSON.stringify(installed));
+    write('vendor/invented/alpha/src/TwiceDefinition.php', source.replace('More', 'Older'));
+
+    const out = await text('twice');
+
+    expect(out).toContain('custom/plugins/AlphaPlugin/src/TwiceDefinition.php');
+    expect(out).not.toContain('createdAt');
   });
 
   it('answers for a file that does not parse, and says so', async () => {
