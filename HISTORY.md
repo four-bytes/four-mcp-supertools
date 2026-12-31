@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `entity_describe` reads Shopware DAL entities, merged with the fields of `EntityExtension`s
+  and their origin plugin (#96).
 - New tool `entity_describe` (`doctrine` module): one Doctrine entity in compact form, from the
   console or, marked incomplete, from its attributes (#95).
 - The plugin bundle check moved from the gate of every change to the release flow (#206).
