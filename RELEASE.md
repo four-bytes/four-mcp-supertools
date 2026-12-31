@@ -27,6 +27,10 @@ bun scripts/check-claude-plugin.ts --selftest   # must pass
 Commit the bundle into the release PR. The check requires `claude-plugin/.claude-plugin/plugin.json`
 to carry the same version as `package.json`.
 
+Sync last: another run of the release workflow can rewrite the release branch, after which
+sync and check have to be repeated. A manual release needs the same three commands, with
+`plugin.json` set to the new version by hand.
+
 ## Manual release
 
 In exceptional cases, a manual release can be done:
