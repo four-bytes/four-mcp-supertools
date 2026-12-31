@@ -88,7 +88,7 @@ function isSafeName(name: string): boolean {
 
 // ---- --selftest: the gate must fail on broken copies -------------------
 
-type GateRun = { exitCode: number; output: string };
+type GateRun = { exitCode: number; output: string; errors: string };
 
 function runGateIn(root: string): GateRun {
   const proc = Bun.spawnSync(['bun', join(root, 'scripts', 'check-claude-plugin.ts')], {
@@ -100,6 +100,8 @@ function runGateIn(root: string): GateRun {
   return {
     exitCode: proc.exitCode ?? -1,
     output: `${proc.stdout.toString()}${proc.stderr.toString()}`,
+    // Only the failures: a passing check prints its label, which holds the marker too.
+    errors: proc.stderr.toString(),
   };
 }
 
@@ -125,7 +127,7 @@ async function selftest(): Promise<number> {
   const results: { name: string; good: boolean; detail: string }[] = [];
 
   const record = (name: string, run: GateRun, marker: string, what: string): void => {
-    const hit = run.output.includes(marker);
+    const hit = run.errors.includes(marker);
     const good = run.exitCode !== 0 && hit;
     const detail =
       run.exitCode === 0

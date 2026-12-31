@@ -150,7 +150,7 @@ verifies:
 - **`--list-tools`:** runs the bundled server with `--list-tools` and compares
   the names to `tests/fixtures/claude-plugin-tools.txt`.
 - **Live 1:** launches the real `${…}`-substituted `.mcp.json` command over stdio
-  and requires `initialize` (with a non-empty `protocolVersion`) + `tools/list`
+  and requires `initialize` + `tools/list`
   to return server `four-mcp-supertools` and exactly `gate_run`, `gate_verify`,
   `lint_file`, `run_tests`.
 - **Live 2:** calls `gate_verify` against an empty temporary git repo and requires
