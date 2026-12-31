@@ -198,6 +198,15 @@ async function collectPhpFiles(root: string, maxFiles: number): Promise<ScanResu
   return { files, truncated };
 }
 
+/** Rewriting another encoding as UTF-8 would damage it, so such a file is refused. */
+function decodeUtf8(content: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content);
+  } catch {
+    throw new Error('not UTF-8, left unchanged');
+  }
+}
+
 /**
  * Project-wide `#[Route()]` path rewrite. The scan is explicit and bounded by
  * `maxFiles`; `files` replaces the walk with an explicit list.
@@ -257,7 +266,7 @@ export async function changeRoutePath(
       try {
         if (!inProject(file)) throw new Error(outsideProjectHint(file));
         if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-        const source = await readFilePromise(file, 'utf-8');
+        const source = decodeUtf8(await readFilePromise(file));
         const result = await rewriteRoutePaths(source, input.oldPath, input.newPath, file);
         if (!result.changed) continue;
         // Never write output that no longer parses.
@@ -287,6 +296,7 @@ export async function changeRoutePath(
     };
     // A preview with failures gives no plan: applying it would do only part of the change.
     if (planned.length > 0 && failedFiles.length === 0) output.plan = createPlan(planned);
+    else if (planned.length > 0) warnings.push('No plan: fix the failed files or leave them out.');
     if (failedFiles.length > 0) output.failedFiles = failedFiles;
     if (warnings.length > 0) output.warnings = warnings;
     return output;

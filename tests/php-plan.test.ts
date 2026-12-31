@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyPlan, createPlan } from '../src/lib/php-plan';
@@ -48,7 +48,7 @@ describe('plan and apply', () => {
     await rm(join(dir, 'B.php'));
     await symlink(join(outside, 'B.php'), join(dir, 'B.php'));
 
-    await await expect(applyPlan(plan!, dir)).rejects.toThrow('nothing written');
+    await expect(applyPlan(plan!, dir)).rejects.toThrow('nothing written');
     expect(await readFile(join(outside, 'B.php'), 'utf-8')).toBe(source('B'));
     await rm(outside, { recursive: true, force: true });
   });
@@ -68,5 +68,25 @@ describe('plan and apply', () => {
     const first = createPlan([]);
     for (let i = 0; i < 20; i++) createPlan([]);
     await expect(applyPlan(first, dir)).rejects.toThrow('unknown plan');
+  });
+
+  it('restores what it wrote when a later file cannot be written', async () => {
+    const { plan } = await preview();
+    await chmod(join(dir, 'B.php'), 0o444);
+
+    await expect(applyPlan(plan!, dir)).rejects.toThrow('all files restored');
+    expect(await read('A.php')).toBe(source('A'));
+  });
+
+  it('leaves a file that is not UTF-8 alone, with and without preview', async () => {
+    const latin1 = Buffer.from(source('C') + '// \xfc\n', 'latin1');
+    await writeFile(join(dir, 'C.php'), latin1);
+
+    const previewed = await preview();
+    expect(previewed.plan).toBeUndefined();
+    expect(previewed.failedFiles?.[0]?.error).toBe('not UTF-8, left unchanged');
+
+    await changeRoutePath({ oldPath: '/old', newPath: '/new' }, dir);
+    expect(await readFile(join(dir, 'C.php'))).toEqual(latin1);
   });
 });

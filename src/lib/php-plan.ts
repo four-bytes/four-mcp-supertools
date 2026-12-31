@@ -65,12 +65,18 @@ export async function applyPlan(id: string, root: string): Promise<string[]> {
   const originals: [string, Buffer][] = [];
   try {
     for (const file of plan) {
-      originals.push([file.path, await readFile(file.path)]);
+      const original = await readFile(file.path);
+      // Checked again: another writer may have come in since the check above.
+      if (sha256(original) !== file.hash) throw new Error(`${file.path} changed since the preview`);
+      originals.push([file.path, original]);
       await writeFile(file.path, file.after, 'utf-8');
     }
   } catch (err) {
     const stuck: string[] = [];
     for (const [path, content] of originals) {
+      // A file the failed write never touched needs nothing.
+      const now = await readFile(path).catch(() => null);
+      if (now?.equals(content)) continue;
       await writeFile(path, content).catch(() => stuck.push(path));
     }
     const state = stuck.length ? `left changed: ${stuck.join(', ')}` : 'all files restored';

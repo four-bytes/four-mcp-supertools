@@ -84,7 +84,7 @@ line and the gate: [claude-plugin/README.md](claude-plugin/README.md).
 
 ## Tools
 
-The plugin registers up to **40 tools**, grouped into selectable modules (see
+The plugin registers up to **41 tools**, grouped into selectable modules (see
 [Modules](#modules)). The default `"modules": "auto"` registers every tool that
 applies to the project — 24 for a Symfony PHP project (25 with Doctrine), plus 6 Terminal Lab tools
 when a TUI is detected and 6 Image Lab tools when golden PNG snapshots are
@@ -891,7 +891,8 @@ tree-sitter.
 
 `apply_plan` with that id writes exactly the previewed content. It writes nothing when one of the files
 changed since, leads out of the project or would no longer parse; a plan works once and lives as long
-as the server.
+as the server; the last 20 are kept. If writing fails, the files written so far are
+restored as far as possible.
 
 **Parameters:**
 
