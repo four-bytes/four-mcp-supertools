@@ -208,7 +208,9 @@ describe('lsp_code_action — apply mode', () => {
       { title: 'Extract function', kind: 'refactor.extract.function', edit: insertEdit('// x\n') },
     ]);
 
-    const payload = parse(await execute(toolFor(client), { file_path: filePath, mode: 'apply', index: 1 }));
+    const payload = parse(
+      await execute(toolFor(client), { file_path: filePath, mode: 'apply', index: 1 })
+    );
 
     expect(payload.applied).toBe(true);
     expect(readFileSync(filePath, 'utf-8').startsWith('// x\n')).toBe(true);
@@ -398,7 +400,9 @@ describe('lsp_code_action — availability and ranges', () => {
   });
 
   it('rejects a line outside the file', async () => {
-    const payload = parse(await execute(toolFor(new FakeClient([])), { file_path: filePath, line: 999 }));
+    const payload = parse(
+      await execute(toolFor(new FakeClient([])), { file_path: filePath, line: 999 })
+    );
 
     expect(payload.available).toBe(false);
     expect(String(payload.hint)).toContain('outside the file');

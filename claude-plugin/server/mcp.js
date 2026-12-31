@@ -20440,6 +20440,105 @@ var init_config = __esm(() => {
   cache = new Map;
 });
 
+// src/lib/lsp-collect.ts
+function within(work, ms) {
+  return new Promise((resolve3, reject) => {
+    const timer = setTimeout(() => resolve3(undefined), Math.max(0, ms));
+    work.then(resolve3, reject).finally(() => clearTimeout(timer));
+  });
+}
+async function answer(client, uri, version2, deadline, settleMs, signal, takePull) {
+  let pulled = [];
+  let answered = false;
+  let pulling = false;
+  let nextPull = 0;
+  let seen = "";
+  let since = 0;
+  let latest = [];
+  while (now() < deadline && !signal?.aborted) {
+    if (!client.isRunning)
+      return { uri, state: "unavailable", diagnostics: [] };
+    if (hasPull(client) && !pulling && now() >= nextPull) {
+      pulling = true;
+      nextPull = now() + PULL_EVERY_MS;
+      client.documentDiagnostic(uri, deadline - now()).then((result) => {
+        pulling = false;
+        if (result && client.documentVersion(uri) === version2) {
+          pulled = result;
+          answered = true;
+        }
+      }, () => {});
+    }
+    if (client.documentVersion(uri) !== version2) {
+      latest = [];
+      break;
+    }
+    const pushed = client.currentDiagnostics(uri);
+    const current = pushed?.length ? pushed : pulled.length ? pulled : pushed;
+    if (takePull && answered && !client.busy)
+      return { uri, state: "pulled", diagnostics: current ?? [] };
+    if (current) {
+      latest = current;
+      const shape = JSON.stringify(current);
+      if (shape !== seen || client.busy) {
+        seen = shape;
+        since = now();
+      } else if (now() - since >= settleMs) {
+        return { uri, state: "checked", diagnostics: current };
+      }
+    }
+    await Bun.sleep(Math.min(POLL_MS, Math.max(0, deadline - now())));
+  }
+  let held = false;
+  if (!latest.length && client.documentVersion(uri) === version2) {
+    latest = client.heldDiagnostics(uri);
+    held = latest.length > 0;
+  }
+  const state = client.busy ? "indexing" : held ? "unconfirmed" : "timeout";
+  return { uri, state, diagnostics: latest };
+}
+async function collectDiagnostics(changed, options = {}) {
+  const { timeoutMs, settleMs, maxOthers, signal, takePull } = { ...DEFAULTS, ...options };
+  const deadline = now() + timeoutMs;
+  const sent = changed.map(({ uri, text, languageId, client }) => ({
+    uri,
+    client,
+    version: client ? within(client.openDocument(uri, text, languageId), deadline - now()) : Promise.resolve(undefined)
+  }));
+  const files = await Promise.all(sent.map(async ({ uri, client, version: handedOver }) => {
+    const version2 = await handedOver;
+    if (!client || !client.isRunning)
+      return { uri, state: "unavailable", diagnostics: [] };
+    if (version2 === undefined)
+      return { uri, state: "indexing", diagnostics: [] };
+    return answer(client, uri, version2, deadline, settleMs, signal, takePull);
+  }));
+  const mine = new Set(changed.map((one) => one.uri));
+  const others = [];
+  const seen = new Set(mine);
+  for (const client of new Set(changed.map((one) => one.client))) {
+    for (const uri of client?.diagnosedUris() ?? []) {
+      if (seen.has(uri))
+        continue;
+      const errors3 = client.getDiagnostics(uri).filter((d) => d.severity === 1);
+      if (!errors3.length)
+        continue;
+      seen.add(uri);
+      others.push({ uri, diagnostics: errors3 });
+    }
+  }
+  others.sort((a, b) => a.uri.localeCompare(b.uri));
+  return {
+    files,
+    others: others.slice(0, maxOthers),
+    othersOmitted: Math.max(0, others.length - maxOthers)
+  };
+}
+var DEFAULTS, POLL_MS = 25, PULL_EVERY_MS = 250, now = () => globalThis.performance.now(), hasPull = (client) => Boolean(client.capabilities?.diagnosticProvider);
+var init_lsp_collect = __esm(() => {
+  DEFAULTS = { timeoutMs: 5000, settleMs: 300, maxOthers: 5 };
+});
+
 // node_modules/@four-bytes/opencode-plugin-lib/dist/index.js
 import { appendFileSync as o, existsSync as r, mkdirSync as s } from "fs";
 import { homedir as t } from "os";
@@ -20646,2866 +20745,6 @@ var init_debug_logger = __esm(() => {
   logDebugEvent = _("four-mcp-supertools");
 });
 
-// src/tools/batch-edit.ts
-var exports_batch_edit = {};
-__export(exports_batch_edit, {
-  batchEditTool: () => batchEditTool
-});
-import { readFileSync as readFileSync3, writeFileSync } from "fs";
-import { relative } from "path";
-var batchEditTool;
-var init_batch_edit = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  batchEditTool = tool({
-    description: `Search and replace across multiple files in a single call. Saves ~80% tokens vs. grep\u2192read\u2192edit\xD7N.
-
-Use this when you need to make the same change across many files. It will:
-1. Find all files matching the glob pattern
-2. Search each file for the regex pattern
-3. Replace matches with the replacement text
-4. Write back only changed files
-
-Returns a summary of files changed and replacements per file.`,
-    args: {
-      search: tool.schema.string().describe("Regex pattern to search for (JavaScript regex syntax)"),
-      replace: tool.schema.string().describe("Replacement text. Use $1, $2, etc. for capture groups."),
-      glob: tool.schema.string().describe('Glob pattern to filter files (e.g., "src/**/*.ts", "**/*.php")'),
-      directory: tool.schema.string().optional().describe("Base directory for the glob search (defaults to the project directory)."),
-      dry_run: tool.schema.boolean().optional().describe("If true, show what would change without writing files.")
-    },
-    async execute(args2, ctx) {
-      const { search, replace, glob: globPattern, directory: baseDir, dry_run } = args2;
-      const directory = baseDir ?? ctx.directory;
-      logDebugEvent("batch_edit.start", { search, glob: globPattern, path: directory, dry_run });
-      try {
-        let regex;
-        try {
-          regex = new RegExp(search, "gm");
-        } catch (e) {
-          return `Error: Invalid regex pattern "${search}": ${e instanceof Error ? e.message : String(e)}`;
-        }
-        let files;
-        try {
-          const globResult = new Bun.Glob(globPattern);
-          files = Array.from(globResult.scanSync({ cwd: directory, absolute: true }));
-        } catch {
-          return `Error: Could not scan files with glob "${globPattern}" in ${directory}`;
-        }
-        if (files.length === 0) {
-          return `No files found matching glob "${globPattern}" in ${directory}`;
-        }
-        const results = [];
-        let totalMatches = 0;
-        let filesChanged = 0;
-        for (const file2 of files) {
-          try {
-            const content = readFileSync3(file2, "utf-8");
-            regex.lastIndex = 0;
-            const matchCount = (content.match(regex) || []).length;
-            if (matchCount === 0)
-              continue;
-            totalMatches += matchCount;
-            if (!dry_run) {
-              regex.lastIndex = 0;
-              const newContent = content.replace(regex, replace);
-              if (newContent !== content) {
-                writeFileSync(file2, newContent, "utf-8");
-                filesChanged++;
-              }
-            } else {
-              filesChanged++;
-            }
-            results.push({
-              file: relative(directory, file2),
-              matches: matchCount
-            });
-          } catch (err2) {
-            logDebugEvent("batch_edit.file_error", { file: file2, error: String(err2) });
-          }
-        }
-        const prefix = dry_run ? "[DRY RUN] " : "";
-        const lines = [
-          `${prefix}Searched ${files.length} file(s) matching "${globPattern}"`,
-          `Pattern: /${search}/gm \u2192 "${replace}"`,
-          `${totalMatches} match(es) across ${filesChanged} file(s):`
-        ];
-        for (const r2 of results) {
-          lines.push(`  ${r2.file}: ${r2.matches} replacement(s)`);
-        }
-        if (dry_run) {
-          lines.push(`
-Dry run \u2014 no files were modified. Remove dry_run: true to apply changes.`);
-        }
-        logDebugEvent("batch_edit.complete", {
-          files: files.length,
-          matches: totalMatches,
-          changed: filesChanged,
-          dry_run
-        });
-        return lines.join(`
-`);
-      } catch (error62) {
-        const msg = error62 instanceof Error ? error62.message : String(error62);
-        logDebugEvent("batch_edit.error", { error: msg });
-        return `Error in batch_edit: ${msg}`;
-      }
-    }
-  });
-});
-
-// src/tools/append-file.ts
-var exports_append_file = {};
-__export(exports_append_file, {
-  appendFileTool: () => appendFileTool
-});
-import { readFile, writeFile } from "fs/promises";
-var appendFileTool;
-var init_append_file = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  appendFileTool = tool({
-    description: "Append or prepend text to a file. Use for simple file additions (changelogs, blogs, logs) where unified diff matching is unnecessary. Saves ~95% tokens vs. patch_file for append-only operations.",
-    args: {
-      file_path: tool.schema.string().describe("Absolute path to the file"),
-      content: tool.schema.string().describe("Text to insert into the file"),
-      mode: tool.schema.string().optional().describe('"append" (default) or "prepend"'),
-      after_line: tool.schema.number().optional().describe("For prepend mode: insert after this line number (0-based; 0 = before first line, -1 = before last line, -2 = before second-to-last line, etc.). Negative values use Python-style indexing from the end. Ignored in append mode.")
-    },
-    async execute(args2, _ctx) {
-      logDebugEvent("append_file.start", { file_path: args2.file_path, mode: args2.mode });
-      try {
-        const content = await readFile(args2.file_path, "utf-8");
-        const mode = args2.mode || "append";
-        let newContent;
-        if (content.length === 0) {
-          newContent = args2.content;
-          if (!newContent.endsWith(`
-`)) {
-            newContent += `
-`;
-          }
-        } else if (mode === "prepend") {
-          const lines = content.split(`
-`);
-          const hasTrailingNewline = lines.length > 1 && lines[lines.length - 1] === "";
-          if (hasTrailingNewline) {
-            lines.pop();
-          }
-          const rawAfterLine = args2.after_line;
-          let insertPos;
-          if (rawAfterLine !== undefined && rawAfterLine < 0) {
-            insertPos = Math.max(0, lines.length + rawAfterLine);
-          } else {
-            const insertAt = rawAfterLine ?? 0;
-            insertPos = insertAt === 0 ? 0 : insertAt + 1;
-          }
-          const before = lines.slice(0, insertPos);
-          const after = lines.slice(insertPos);
-          const result = [...before, args2.content, ...after];
-          if (hasTrailingNewline) {
-            result.push("");
-          }
-          newContent = result.join(`
-`);
-        } else {
-          newContent = content.endsWith(`
-`) ? content + args2.content : content + `
-` + args2.content;
-          if (!newContent.endsWith(`
-`)) {
-            newContent += `
-`;
-          }
-        }
-        await writeFile(args2.file_path, newContent, "utf-8");
-        const lineCount = newContent.split(`
-`).length;
-        logDebugEvent("append_file.done", { file_path: args2.file_path, lines: lineCount });
-        return `Appended to ${args2.file_path} (${mode} mode, ${lineCount} lines total)`;
-      } catch (error62) {
-        const msg = error62 instanceof Error ? error62.message : String(error62);
-        logDebugEvent("append_file.error", { error: msg });
-        return `Error: ${msg}`;
-      }
-    }
-  });
-});
-
-// src/tools/smart-edit.ts
-var exports_smart_edit = {};
-__export(exports_smart_edit, {
-  smartEditTool: () => smartEditTool
-});
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, existsSync as existsSync2 } from "fs";
-import { basename as basename2 } from "path";
-function formatDiff(filePath, oldContent, newContent) {
-  const oldLines = oldContent.split(`
-`);
-  const newLines = newContent.split(`
-`);
-  const maxLen = Math.max(oldLines.length, newLines.length);
-  let firstDiff = -1;
-  let lastDiff = -1;
-  for (let i3 = 0;i3 < maxLen; i3++) {
-    const oldLine = i3 < oldLines.length ? oldLines[i3] : undefined;
-    const newLine = i3 < newLines.length ? newLines[i3] : undefined;
-    if (oldLine !== newLine) {
-      if (firstDiff === -1)
-        firstDiff = i3;
-      lastDiff = i3;
-    }
-  }
-  if (firstDiff === -1) {
-    return `\u25CF Update(${filePath})
-  \u23BF  No changes detected
-`;
-  }
-  let added = 0;
-  let removed = 0;
-  const contextLines = 2;
-  const start2 = Math.max(0, firstDiff - contextLines);
-  const end = Math.min(maxLen, lastDiff + 1 + contextLines);
-  const diff = [];
-  let oi = start2;
-  let ni = start2;
-  while (oi < end || ni < end) {
-    const oldLine = oi < oldLines.length ? oldLines[oi] : undefined;
-    const newLine = ni < newLines.length ? newLines[ni] : undefined;
-    if (oi >= end && ni >= end)
-      break;
-    if (oldLine === newLine) {
-      if (oldLine === undefined)
-        break;
-      diff.push({ kind: "context", oldNum: oi + 1, newNum: ni + 1, text: oldLine });
-      oi++;
-      ni++;
-    } else {
-      if (oldLine !== undefined && (oi < firstDiff || oi <= lastDiff)) {
-        const lookahead = 3;
-        let found = false;
-        for (let k = 0;k < lookahead && ni + k < newLines.length; k++) {
-          if (oldLine === newLines[ni + k]) {
-            for (let j = 0;j < k; j++) {
-              diff.push({ kind: "added", newNum: ni + 1, text: newLines[ni] });
-              added++;
-              ni++;
-            }
-            diff.push({ kind: "context", oldNum: oi + 1, newNum: ni + 1, text: oldLine });
-            ni++;
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          diff.push({ kind: "removed", oldNum: oi + 1, text: oldLine });
-          removed++;
-        }
-        oi++;
-        continue;
-      }
-      if (newLine !== undefined && (ni < firstDiff || ni <= lastDiff)) {
-        diff.push({ kind: "added", newNum: ni + 1, text: newLine });
-        added++;
-        ni++;
-        continue;
-      }
-      oi++;
-      ni++;
-    }
-  }
-  const header = `\u25CF Update(${filePath})
-  \u23BF  Added ${added} lines, removed ${removed} lines
-`;
-  const body2 = diff.map((d) => {
-    const num = d.kind === "added" ? d.newNum : d.oldNum;
-    const prefix = d.kind === "removed" ? "-" : d.kind === "added" ? "+" : " ";
-    return `      ${String(num).padStart(4)} ${prefix}${d.text}`;
-  }).join(`
-`);
-  return header + body2;
-}
-var smartEditTool;
-var init_smart_edit = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  smartEditTool = tool({
-    description: `Replace text in a file with whitespace-tolerant fuzzy matching. Tries exact match first, then retries with normalized whitespace per line. Use when native edit fails due to indentation variance.`,
-    args: {
-      file_path: tool.schema.string().describe("Absolute path to the file"),
-      old_string: tool.schema.string().describe("Text to find and replace"),
-      new_string: tool.schema.string().describe("Replacement text"),
-      allow_multiple: tool.schema.boolean().optional().describe("If false (default), error when >1 match found. If true, replace all matches.")
-    },
-    async execute(args2, _ctx) {
-      const { file_path, old_string, new_string, allow_multiple } = args2;
-      if (!old_string)
-        throw new Error("old_string must be a non-empty string");
-      logDebugEvent("smart_edit.start", { file_path, old_string: old_string.substring(0, 40) });
-      if (!existsSync2(file_path)) {
-        throw new Error(`File not found: ${file_path}`);
-      }
-      const originalContent = readFileSync4(file_path, "utf-8");
-      const lines = originalContent.split(`
-`);
-      const oldLines = old_string.split(`
-`);
-      const normalizeLine = (s2) => s2.replace(/^[ \t]+/, "");
-      const normalizeBlock = (s2) => s2.split(`
-`).map(normalizeLine).join(`
-`);
-      let matchCount = 0;
-      let firstMatchLine = -1;
-      let method;
-      const exactMatches = originalContent.split(old_string).length - 1;
-      if (exactMatches > 0) {
-        if (exactMatches > 1 && !allow_multiple) {
-          logDebugEvent("smart_edit.multiple_exact", { file_path, matchCount: exactMatches });
-          throw new Error(`Found ${exactMatches} exact matches. Set allow_multiple=true to replace all, or narrow your search.`);
-        }
-        const newContent2 = allow_multiple ? originalContent.replaceAll(old_string, new_string) : originalContent.replace(old_string, new_string);
-        writeFileSync2(file_path, newContent2, "utf-8");
-        firstMatchLine = originalContent.substring(0, originalContent.indexOf(old_string)).split(`
-`).length;
-        matchCount = exactMatches;
-        method = "exact";
-      } else {
-        const normalizedOld = normalizeBlock(old_string);
-        const candidateLines = [];
-        for (let i3 = 0;i3 <= lines.length - oldLines.length; i3++) {
-          const slice = lines.slice(i3, i3 + oldLines.length);
-          const normalizedSlice = slice.map(normalizeLine).join(`
-`);
-          if (normalizedSlice === normalizedOld) {
-            if (matchCount === 0)
-              firstMatchLine = i3 + 1;
-            matchCount++;
-            candidateLines.push(i3 + 1);
-          }
-        }
-        if (matchCount === 0) {
-          logDebugEvent("smart_edit.not_found", { file_path });
-          throw new Error(`Text not found in ${file_path} (tried exact and whitespace-normalized match)`);
-        }
-        if (matchCount > 1 && !allow_multiple) {
-          logDebugEvent("smart_edit.multiple_matches", { file_path, matchCount });
-          throw new Error(`Found ${matchCount} matches. Set allow_multiple=true to replace all, or narrow your search. Candidates at lines: ${candidateLines.join(", ")}`);
-        }
-        let resultLines = [...lines];
-        for (let i3 = resultLines.length - oldLines.length;i3 >= 0; i3--) {
-          const slice = resultLines.slice(i3, i3 + oldLines.length);
-          const normalizedSlice = slice.map(normalizeLine).join(`
-`);
-          if (normalizedSlice === normalizedOld) {
-            const newLines = new_string.split(`
-`);
-            resultLines.splice(i3, oldLines.length, ...newLines);
-          }
-        }
-        writeFileSync2(file_path, resultLines.join(`
-`), "utf-8");
-        method = "normalized";
-      }
-      logDebugEvent("smart_edit.complete", { file_path, method, matches: matchCount });
-      const newContent = readFileSync4(file_path, "utf-8");
-      const diffOutput = formatDiff(file_path, originalContent, newContent);
-      return {
-        title: `Updated ${basename2(file_path)}`,
-        output: diffOutput,
-        metadata: {
-          changed: true,
-          line: firstMatchLine,
-          matches: matchCount,
-          method
-        }
-      };
-    }
-  });
-});
-
-// src/tools/smart-patch.ts
-var exports_smart_patch = {};
-__export(exports_smart_patch, {
-  smartPatchTool: () => smartPatchTool
-});
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync3 } from "fs";
-function parseSimpleDiff(patch) {
-  const hunks = [];
-  const lines = patch.split(`
-`);
-  let current = null;
-  for (const line of lines) {
-    if (line.startsWith("@@")) {
-      if (current)
-        hunks.push(current);
-      current = { context: [], additions: [], deletions: [] };
-    } else if (current) {
-      if (line.startsWith(" "))
-        current.context.push(line.substring(1));
-      else if (line.startsWith("+"))
-        current.additions.push(line.substring(1));
-      else if (line.startsWith("-"))
-        current.deletions.push(line.substring(1));
-    }
-  }
-  if (current)
-    hunks.push(current);
-  return hunks;
-}
-var smartPatchTool;
-var init_smart_patch = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  smartPatchTool = tool({
-    description: `Apply a unified diff patch to a file using context-anchored matching (ignores line numbers). Scans the file for the best match of context lines. Use when native patch fails due to line number drift.`,
-    args: {
-      file_path: tool.schema.string().describe("Absolute path to the file"),
-      patch: tool.schema.string().describe("Unified diff patch to apply"),
-      fuzz: tool.schema.number().optional().describe("Maximum mismatched lines allowed in context match (default: 3)")
-    },
-    async execute(args2, _ctx) {
-      const { file_path, patch, fuzz: fuzzRaw } = args2;
-      const fuzz = fuzzRaw ?? 3;
-      logDebugEvent("smart_patch.start", { file_path, patch_length: patch.length, fuzz });
-      if (!existsSync3(file_path)) {
-        throw new Error(`File not found: ${file_path}`);
-      }
-      const content = readFileSync5(file_path, "utf-8");
-      const fileLines = content.split(`
-`);
-      const hunks = parseSimpleDiff(patch);
-      if (hunks.length === 0) {
-        throw new Error("No hunks found in patch");
-      }
-      const reversedHunks = [...hunks].reverse();
-      const offsets = [];
-      for (const hunk of reversedHunks) {
-        if (hunk.context.length === 0 && hunk.deletions.length === 0) {
-          offsets.unshift(fileLines.length);
-          fileLines.push(...hunk.additions);
-          continue;
-        }
-        let bestMatch = -1;
-        let bestMismatches = Infinity;
-        const searchLen = hunk.context.length + hunk.deletions.length;
-        const maxStart = fileLines.length - searchLen;
-        for (let i3 = 0;i3 <= maxStart; i3++) {
-          let mismatches = 0;
-          for (let j = 0;j < hunk.context.length; j++) {
-            if (fileLines[i3 + j] !== hunk.context[j]) {
-              mismatches++;
-              if (mismatches > fuzz)
-                break;
-            }
-          }
-          if (mismatches > fuzz)
-            continue;
-          for (let j = 0;j < hunk.deletions.length; j++) {
-            const idx = i3 + hunk.context.length + j;
-            if (idx < fileLines.length && fileLines[idx] !== hunk.deletions[j]) {
-              mismatches++;
-              if (mismatches > fuzz)
-                break;
-            }
-          }
-          if (mismatches < bestMismatches) {
-            bestMismatches = mismatches;
-            bestMatch = i3;
-            if (mismatches === 0)
-              break;
-          }
-        }
-        if (bestMatch === -1) {
-          throw new Error(`Could not match hunk context (${hunk.context.length} context + ${hunk.deletions.length} deletion lines). ` + `Best mismatch: ${bestMismatches === Infinity ? "none found" : bestMismatches} (fuzz=${fuzz})`);
-        }
-        fileLines.splice(bestMatch + hunk.context.length, hunk.deletions.length, ...hunk.additions);
-        offsets.unshift(bestMatch);
-      }
-      writeFileSync3(file_path, fileLines.join(`
-`), "utf-8");
-      logDebugEvent("smart_patch.complete", { file_path, hunks: hunks.length });
-      return {
-        title: `Patched ${file_path.split("/").pop()}`,
-        output: `Applied ${hunks.length} hunk(s) to ${file_path}`,
-        metadata: { applied: true, hunks: hunks.length, offsets }
-      };
-    }
-  });
-});
-
-// src/tools/batch-patch.ts
-var exports_batch_patch = {};
-__export(exports_batch_patch, {
-  batchPatchTool: () => batchPatchTool
-});
-import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, existsSync as existsSync4, unlinkSync } from "fs";
-var batchPatchTool;
-var init_batch_patch = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_smart_patch();
-  batchPatchTool = tool({
-    description: `Apply patches to multiple files in one call. Optional atomic mode: snapshot all files, apply all, rollback on any failure.`,
-    args: {
-      patches: tool.schema.string().describe("JSON array of { file_path: string, patch: string } objects"),
-      atomic: tool.schema.boolean().optional().describe("If true, rollback ALL files on any failure (default: false)")
-    },
-    async execute(args2, _ctx) {
-      const patches = JSON.parse(args2.patches);
-      if (!Array.isArray(patches)) {
-        throw new Error("patches must be a JSON array");
-      }
-      logDebugEvent("batch_patch.start", { count: patches.length, atomic: args2.atomic ?? false });
-      const applied = [];
-      const failed = [];
-      const snapshots = new Map;
-      if (args2.atomic) {
-        for (const p of patches) {
-          try {
-            if (existsSync4(p.file_path)) {
-              snapshots.set(p.file_path, readFileSync6(p.file_path, "utf-8"));
-            } else {
-              snapshots.set(p.file_path, null);
-            }
-          } catch {
-            snapshots.set(p.file_path, null);
-          }
-        }
-      }
-      for (const p of patches) {
-        try {
-          await smartPatchTool.execute({ file_path: p.file_path, patch: p.patch }, {});
-          applied.push(p.file_path);
-        } catch (e) {
-          const errMsg = e instanceof Error ? e.message : String(e);
-          failed.push({ file: p.file_path, error: errMsg });
-          if (args2.atomic) {
-            logDebugEvent("batch_patch.rollback", { file: p.file_path, error: errMsg });
-            for (const [path, content] of snapshots) {
-              if (content === null) {
-                try {
-                  unlinkSync(path);
-                } catch {}
-              } else {
-                try {
-                  writeFileSync4(path, content, "utf-8");
-                } catch {}
-              }
-            }
-            return {
-              title: "Batch patch rolled back",
-              output: `Rolled back due to failure in ${failed[0]?.file}: ${failed[0]?.error}`,
-              metadata: { applied: [], failed, rolled_back: applied.length > 0 ? applied : [] }
-            };
-          }
-        }
-      }
-      logDebugEvent("batch_patch.complete", { applied: applied.length, failed: failed.length });
-      return {
-        title: applied.length > 0 ? `Patched ${applied.length} file(s)` : "Batch patch",
-        output: `Applied: ${applied.length}, Failed: ${failed.length}
-${[...applied.map((f2) => `  \u2713 ${f2}`), ...failed.map((f2) => `  \u2717 ${f2.file}: ${f2.error}`)].join(`
-`)}`,
-        metadata: { applied, failed }
-      };
-    }
-  });
-});
-
-// src/tools/file-tree.ts
-var exports_file_tree = {};
-__export(exports_file_tree, {
-  fileTreeTool: () => fileTreeTool
-});
-import { readdirSync as readdirSync2, lstatSync, statSync as statSync3, existsSync as existsSync5 } from "fs";
-import { join as join4, basename as basename3 } from "path";
-function walkDir(dir, depth, maxDepth, filter, includeHidden = false) {
-  if (depth > maxDepth)
-    return [];
-  const results = [];
-  let entries;
-  try {
-    entries = readdirSync2(dir);
-  } catch {
-    return [];
-  }
-  for (const entry of entries.sort()) {
-    if (!includeHidden && entry.startsWith("."))
-      continue;
-    const fullPath = join4(dir, entry);
-    let stat;
-    try {
-      stat = lstatSync(fullPath);
-    } catch {
-      continue;
-    }
-    if (stat.isSymbolicLink())
-      continue;
-    if (stat.isDirectory()) {
-      if (SKIP_DIRS.has(entry))
-        continue;
-      const children = walkDir(fullPath, depth + 1, maxDepth, filter, includeHidden);
-      results.push({
-        name: entry + "/",
-        type: "dir",
-        children: children.length > 0 ? children : undefined
-      });
-    } else {
-      if (filter) {
-        const escaped = filter.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-        const regex = new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
-        if (!regex.test(entry))
-          continue;
-      }
-      results.push({ name: entry, type: "file", size: stat.size });
-    }
-  }
-  return results;
-}
-var SKIP_DIRS, fileTreeTool;
-var init_file_tree = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  SKIP_DIRS = new Set([".git", "node_modules", "vendor"]);
-  fileTreeTool = tool({
-    description: `List directory contents as a structured tree with file sizes. Skips .git, node_modules, vendor by default. Use instead of bash ls/find for parsed output.`,
-    args: {
-      path: tool.schema.string().describe("Directory path to list"),
-      depth: tool.schema.number().optional().describe("Maximum depth (default: 3)"),
-      filter: tool.schema.string().optional().describe('Glob pattern to filter files (e.g., "*.ts")'),
-      include_hidden: tool.schema.boolean().optional().describe("Include hidden files and directories (default: false)")
-    },
-    async execute(args2, _ctx) {
-      const targetPath = args2.path;
-      const depth = args2.depth ?? 3;
-      logDebugEvent("file_tree.start", { path: targetPath, depth });
-      if (!existsSync5(targetPath)) {
-        throw new Error(`Path not found: ${targetPath}`);
-      }
-      const displayName = basename3(targetPath);
-      if (!statSync3(targetPath).isDirectory()) {
-        const stat = statSync3(targetPath);
-        const singleFile = {
-          name: displayName,
-          type: "file",
-          size: stat.size
-        };
-        return {
-          title: displayName,
-          output: JSON.stringify(singleFile, null, 2),
-          metadata: { tree: [singleFile] }
-        };
-      }
-      const results = walkDir(targetPath, 0, depth, args2.filter, args2.include_hidden);
-      logDebugEvent("file_tree.complete", { path: targetPath, entries: results.length });
-      return {
-        title: displayName,
-        output: JSON.stringify(results, null, 2),
-        metadata: { path: targetPath, count: results.length, tree: results }
-      };
-    }
-  });
-});
-
-// src/lib/go-module.ts
-import { existsSync as existsSync6 } from "fs";
-import { dirname, join as join5, relative as relative2, resolve as resolve3 } from "path";
-function findGoModuleRoot(filePath) {
-  let dir = dirname(resolve3(filePath));
-  for (;; ) {
-    if (existsSync6(join5(dir, "go.mod")))
-      return dir;
-    const parent = dirname(dir);
-    if (parent === dir)
-      return null;
-    dir = parent;
-  }
-}
-function goPackageTarget(moduleRoot, filePath) {
-  const pkgDir = relative2(moduleRoot, dirname(resolve3(filePath)));
-  if (pkgDir === "")
-    return ".";
-  if (pkgDir === ".." || pkgDir.startsWith("../"))
-    return pkgDir;
-  return `./${pkgDir}`;
-}
-var init_go_module = () => {};
-
-// src/lib/rust-module.ts
-import { existsSync as existsSync7 } from "fs";
-import { basename as basename4, dirname as dirname2, join as join6, resolve as resolve4 } from "path";
-function findCargoRootFromDir(dir) {
-  let current = resolve4(dir);
-  for (;; ) {
-    if (existsSync7(join6(current, "Cargo.toml")))
-      return current;
-    const parent = dirname2(current);
-    if (parent === current)
-      return null;
-    current = parent;
-  }
-}
-function findCargoRoot(filePath) {
-  return findCargoRootFromDir(dirname2(resolve4(filePath)));
-}
-function parseCargoWorkspaceRoot(metadataJson) {
-  try {
-    const metadata2 = JSON.parse(metadataJson);
-    return typeof metadata2.workspace_root === "string" ? metadata2.workspace_root : null;
-  } catch {
-    return null;
-  }
-}
-function cargoTestArgs(cargoRoot, testFile) {
-  const testsDir = join6(resolve4(cargoRoot), "tests");
-  const absFile = resolve4(testFile);
-  if (dirname2(absFile) === testsDir && absFile.endsWith(".rs")) {
-    return ["--test", basename4(absFile, ".rs")];
-  }
-  return [];
-}
-var CARGO_METADATA_ARGS;
-var init_rust_module = __esm(() => {
-  CARGO_METADATA_ARGS = ["cargo", "metadata", "--format-version", "1", "--no-deps"];
-});
-
-// src/lib/ts-module.ts
-import { existsSync as existsSync8, statSync as statSync4 } from "fs";
-import { dirname as dirname3, join as join7, resolve as resolve5 } from "path";
-function isDirectory(path) {
-  try {
-    return statSync4(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function findTsconfigRoot(filePath) {
-  const abs = resolve5(filePath);
-  let dir = isDirectory(abs) ? abs : dirname3(abs);
-  for (;; ) {
-    if (existsSync8(join7(dir, "tsconfig.json")))
-      return dir;
-    const parent = dirname3(dir);
-    if (parent === dir)
-      return null;
-    dir = parent;
-  }
-}
-function findDenoRoot(filePath) {
-  const abs = resolve5(filePath);
-  let dir = isDirectory(abs) ? abs : dirname3(abs);
-  for (;; ) {
-    if (existsSync8(join7(dir, "deno.json")) || existsSync8(join7(dir, "deno.jsonc")))
-      return dir;
-    const parent = dirname3(dir);
-    if (parent === dir)
-      return null;
-    dir = parent;
-  }
-}
-var init_ts_module = () => {};
-
-// src/tools/run-tests.ts
-var exports_run_tests = {};
-__export(exports_run_tests, {
-  runTestsTool: () => runTestsTool,
-  parseGoTestOutput: () => parseGoTestOutput,
-  parseDenoTestOutput: () => parseDenoTestOutput,
-  parseCargoTestOutput: () => parseCargoTestOutput,
-  detectFramework: () => detectFramework,
-  buildTestCommand: () => buildTestCommand
-});
-import { existsSync as existsSync9, readFileSync as readFileSync7 } from "fs";
-import { resolve as resolve6 } from "path";
-function detectFramework(directory, testFile) {
-  if (testFile?.endsWith(".rs") && findCargoRoot(testFile)) {
-    return "cargo";
-  }
-  if (testFile?.endsWith("_test.go") && findGoModuleRoot(testFile)) {
-    return "go";
-  }
-  if (findDenoRoot(testFile ?? directory)) {
-    return "deno";
-  }
-  if (existsSync9(resolve6(directory, "composer.json"))) {
-    return "phpunit";
-  }
-  if (existsSync9(resolve6(directory, "go.mod"))) {
-    return "go";
-  }
-  if (existsSync9(resolve6(directory, "bunfig.toml")) || existsSync9(resolve6(directory, "bun.lockb"))) {
-    return "bun";
-  }
-  if (existsSync9(resolve6(directory, "package.json"))) {
-    try {
-      const pkg = JSON.parse(readFileSync7(resolve6(directory, "package.json"), "utf-8"));
-      if (pkg.devDependencies?.vitest || pkg.dependencies?.vitest)
-        return "vitest";
-      if (pkg.devDependencies?.jest || pkg.dependencies?.jest)
-        return "jest";
-    } catch {}
-    return "bun";
-  }
-  return "bun";
-}
-function buildTestCommand(framework, testFile, filter, directory) {
-  switch (framework) {
-    case "go": {
-      const target = goPackageTarget(directory ?? findGoModuleRoot(testFile) ?? ".", testFile);
-      const cmd = ["go", "test", "-count=1", target];
-      if (filter)
-        cmd.push("-run", filter);
-      return { cmd, timeout: 300000 };
-    }
-    case "cargo": {
-      const root = directory ?? findCargoRoot(testFile) ?? ".";
-      const cmd = ["cargo", "test", ...cargoTestArgs(root, testFile)];
-      if (filter)
-        cmd.push("--", filter);
-      return { cmd, timeout: 600000 };
-    }
-    case "deno": {
-      const cmd = filter ? ["deno", "test", "--filter", filter, testFile] : ["deno", "test", testFile];
-      return { cmd, timeout: 180000 };
-    }
-    case "bun":
-      if (filter) {
-        return { cmd: ["bun", "test", "--filter", filter, "--reporter", "junit"], timeout: 120000 };
-      }
-      return { cmd: ["bun", "test", testFile, "--reporter", "junit"], timeout: 120000 };
-    case "vitest":
-      if (filter) {
-        return {
-          cmd: ["bun", "x", "vitest", "run", testFile, "-t", filter, "--reporter=verbose"],
-          timeout: 120000
-        };
-      }
-      return {
-        cmd: ["bun", "x", "vitest", "run", testFile, "--reporter=verbose"],
-        timeout: 120000
-      };
-    case "jest":
-      if (filter) {
-        return { cmd: ["bun", "x", "jest", testFile, "-t", filter, "--verbose"], timeout: 120000 };
-      }
-      return { cmd: ["bun", "x", "jest", testFile, "--verbose"], timeout: 120000 };
-    case "phpunit":
-      if (filter) {
-        return {
-          cmd: ["php", "vendor/bin/phpunit", testFile, "--filter", filter, "--no-coverage"],
-          timeout: 120000
-        };
-      }
-      return { cmd: ["php", "vendor/bin/phpunit", testFile, "--no-coverage"], timeout: 120000 };
-    default:
-      return { cmd: ["bun", "test", testFile], timeout: 120000 };
-  }
-}
-function parseGoTestOutput(output2, exitCode) {
-  const lines = output2.split(`
-`).filter((l) => l.trim());
-  if (exitCode === 0) {
-    const okLines = lines.filter((l) => l.startsWith("ok") || l.includes("[no test files]"));
-    return `\u2705 ${okLines.join(`
-`) || "All tests passed"}`;
-  }
-  const relevant = [];
-  let inFailure = false;
-  for (const line of lines) {
-    if (line.startsWith("--- FAIL") || line.startsWith("FAIL") || line.startsWith("panic:")) {
-      relevant.push(line);
-      inFailure = line.startsWith("--- FAIL") || line.startsWith("panic:");
-    } else if (line.startsWith("# ") || /^\S+\.go:\d+:\d+: /.test(line)) {
-      relevant.push(line);
-    } else if (inFailure && /^\s/.test(line)) {
-      relevant.push(line);
-    } else {
-      inFailure = false;
-    }
-  }
-  if (relevant.length === 0) {
-    return `Test run failed (exit ${exitCode}):
-${lines.slice(-20).join(`
-`)}`;
-  }
-  return `Test results: FAILED
-
-${relevant.join(`
-`)}`;
-}
-function parseCargoTestOutput(output2, exitCode) {
-  const lines = output2.split(`
-`).filter((l) => l.trim());
-  if (exitCode === 0) {
-    const summary = lines.find((l) => l.includes("test result: ok."));
-    return `\u2705 ${summary ? summary.trim() : "All tests passed"}`;
-  }
-  const relevant = [];
-  let inStdoutBlock = false;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (/^test .+ \.\.\. FAILED$/.test(line)) {
-      relevant.push(raw);
-      inStdoutBlock = false;
-      continue;
-    }
-    const blockMatch = line.match(/^---- (.+) stdout ----$/);
-    if (blockMatch) {
-      relevant.push(raw);
-      inStdoutBlock = true;
-      continue;
-    }
-    if (inStdoutBlock) {
-      if (line.startsWith("----") || line.startsWith("failures:") || line.startsWith("test result:")) {
-        inStdoutBlock = false;
-      } else {
-        relevant.push(raw);
-        continue;
-      }
-    }
-    if (line.startsWith("panicked at")) {
-      relevant.push(raw);
-      continue;
-    }
-    if (/^error(\[E\d+\])?:/.test(line) || line.startsWith("error: could not compile")) {
-      relevant.push(raw);
-      continue;
-    }
-    if (line.startsWith("test result: FAILED")) {
-      relevant.push(raw);
-      continue;
-    }
-  }
-  if (relevant.length === 0) {
-    return `Test run failed (exit ${exitCode}):
-${lines.slice(-20).join(`
-`)}`;
-  }
-  return `Test results: FAILED
-
-${relevant.join(`
-`)}`;
-}
-function parseDenoTestOutput(output2, exitCode) {
-  const lines = output2.split(`
-`).filter((l) => l.trim());
-  if (exitCode === 0) {
-    const summary = lines.find((l) => l.includes("test result: ok."));
-    return `\u2705 ${summary ? summary.trim() : "All tests passed"}`;
-  }
-  const relevant = [];
-  let inErrorBlock = false;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (line.startsWith("test result: FAILED")) {
-      relevant.push(raw);
-      inErrorBlock = false;
-      continue;
-    }
-    if (line.includes("... FAILED") || line.startsWith("FAILED")) {
-      relevant.push(raw);
-      inErrorBlock = false;
-      continue;
-    }
-    if (line === "ERRORS" || line === "FAILURES") {
-      relevant.push(raw);
-      inErrorBlock = false;
-      continue;
-    }
-    if (/=>\s+.*:\d+:\d+$/.test(line) || /^error\b/i.test(line) || /^AssertionError/.test(line)) {
-      relevant.push(raw);
-      inErrorBlock = true;
-      continue;
-    }
-    if (inErrorBlock && (/^\s+\S/.test(raw) || /^at\s/.test(line))) {
-      relevant.push(raw);
-      continue;
-    }
-    if (!/^\s/.test(raw))
-      inErrorBlock = false;
-  }
-  if (relevant.length === 0) {
-    return `Test run failed (exit ${exitCode}):
-${lines.slice(-20).join(`
-`)}`;
-  }
-  return `Test results: FAILED
-
-${relevant.join(`
-`)}`;
-}
-function parseTestOutput(output2) {
-  if (output2.includes("<testsuites")) {
-    const testsMatch = output2.match(/tests="(\d+)"/);
-    const failuresMatch = output2.match(/failures="(\d+)"/);
-    const errorsMatch = output2.match(/errors="(\d+)"/);
-    const timeMatch = output2.match(/time="([\d.]+)"/);
-    const tests = testsMatch ? parseInt(testsMatch[1], 10) : 0;
-    const failures = failuresMatch ? parseInt(failuresMatch[1], 10) : 0;
-    const errors3 = errorsMatch ? parseInt(errorsMatch[1], 10) : 0;
-    const time3 = timeMatch ? timeMatch[1] : "?";
-    const failureBlocks = output2.match(/<failure[^>]*>([\s\S]*?)<\/failure>/g) || [];
-    const failureDetails = [];
-    for (const block of failureBlocks) {
-      const content = block.replace(/<\/?failure[^>]*>/g, "").trim();
-      if (content) {
-        const contentLines = content.split(`
-`).filter((l) => l.trim());
-        failureDetails.push(contentLines.slice(0, 5).join(`
-`));
-      }
-    }
-    if (failures === 0 && errors3 === 0) {
-      return `\u2705 All ${tests} test(s) passed in ${time3}s`;
-    }
-    const resultLines = [
-      `Test results: ${tests} total, ${failures} failed, ${errors3} errors (${time3}s)`
-    ];
-    if (failureDetails.length > 0) {
-      resultLines.push(`
-Failures:`);
-      failureDetails.forEach((detail, i3) => {
-        resultLines.push(`
-  Failure ${i3 + 1}:`);
-        resultLines.push(...detail.split(`
-`).map((l) => `    ${l}`));
-      });
-    }
-    return resultLines.join(`
-`);
-  }
-  if (output2.includes("PHPUnit")) {
-    const outputLines = output2.split(`
-`).filter((l) => l.trim());
-    const summary = outputLines.find((l) => l.includes("Tests:") || l.includes("OK") || l.includes("FAILURES"));
-    const failures = outputLines.filter((l) => l.includes("FAIL") || l.includes("Error:"));
-    if (!failures.length) {
-      const okLine = summary || "All tests passed";
-      return `\u2705 ${okLine.trim()}`;
-    }
-    return [
-      summary?.trim() || "Test results:",
-      "",
-      "Failures:",
-      ...failures.map((f2) => `  ${f2.trim()}`)
-    ].join(`
-`);
-  }
-  const allLines = output2.split(`
-`);
-  const relevant = allLines.slice(-50);
-  const summaryLine = relevant.find((l) => l.includes("pass") || l.includes("fail") || l.includes("tests") || l.includes("OK") || l.includes("FAIL"));
-  if (summaryLine) {
-    return `${summaryLine}
-
-${relevant.slice(-20).join(`
-`)}`;
-  }
-  return relevant.join(`
-`);
-}
-var runTestsTool;
-var init_run_tests = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_go_module();
-  init_rust_module();
-  init_ts_module();
-  runTestsTool = tool({
-    description: `Run tests for a specific file and return only failures. Saves ~50% tokens vs. bash\u2192read\u2192parse.
-
-Auto-detects the test framework from project configuration:
-- bun test (Bun projects)
-- phpunit (PHP/composer projects)
-- vitest / jest (package.json detection)
-- go test (go.mod; runs the package of the given _test.go file)
-- cargo test (.rs / tests/*.rs)
-- deno test (deno.json / deno.jsonc)
-
-Returns structured output: pass/fail counts, failure details, execution time.`,
-    args: {
-      test_file: tool.schema.string().describe("Absolute path to the test file to run"),
-      directory: tool.schema.string().optional().describe("Working directory for the test runner (defaults to the project directory). Use to run a foreign repo's test suite."),
-      filter: tool.schema.string().optional().describe('Optional test name pattern to filter (e.g., "should handle errors")'),
-      framework: tool.schema.string().optional().describe('Override auto-detection: "bun", "phpunit", "jest", "vitest", "go", "cargo", "deno", or "auto" (default)')
-    },
-    async execute(args2, ctx) {
-      const { test_file, filter, framework: frameworkArg } = args2;
-      const directory = args2.directory ?? ctx.directory;
-      logDebugEvent("run_tests.start", { test_file, filter, framework: frameworkArg });
-      try {
-        if (!existsSync9(test_file)) {
-          return `Error: Test file not found: ${test_file}`;
-        }
-        const framework = frameworkArg || detectFramework(directory, test_file);
-        let cwd = directory;
-        if (framework === "go") {
-          cwd = findGoModuleRoot(test_file) ?? directory;
-        } else if (framework === "cargo") {
-          const root = findCargoRoot(test_file);
-          if (!root) {
-            return `Error: No Cargo.toml found above ${test_file}`;
-          }
-          cwd = root;
-          if (!Bun.which("cargo")) {
-            return "\u26A0\uFE0F cargo not found. Install the Rust toolchain: https://rustup.rs";
-          }
-        } else if (framework === "deno") {
-          const root = findDenoRoot(test_file);
-          if (!root) {
-            return `Error: No deno.json/deno.jsonc found above ${test_file}`;
-          }
-          cwd = root;
-          if (!Bun.which("deno")) {
-            return "\u26A0\uFE0F deno not found. Install Deno: https://deno.land/#installation";
-          }
-        }
-        const { cmd, timeout } = buildTestCommand(framework, test_file, filter, cwd);
-        logDebugEvent("run_tests.command", { cmd: cmd.join(" "), framework });
-        const proc = Bun.spawn(cmd, {
-          cwd,
-          stdout: "pipe",
-          stderr: "pipe"
-        });
-        let timer;
-        const timeoutPromise = new Promise((_2, reject) => {
-          timer = setTimeout(() => {
-            proc.kill();
-            reject(new Error(`Test execution timed out after ${timeout / 1000}s`));
-          }, timeout);
-        });
-        let output2;
-        try {
-          const result2 = await Promise.race([
-            (async () => {
-              const stdout = await new Response(proc.stdout).text();
-              const stderr = await new Response(proc.stderr).text();
-              return stdout + `
-` + stderr;
-            })(),
-            timeoutPromise
-          ]);
-          output2 = result2;
-        } catch (err2) {
-          if (err2 instanceof Error && err2.message.includes("timed out")) {
-            return `Error: Test execution timed out after ${timeout / 1000}s for ${test_file}`;
-          }
-          throw err2;
-        } finally {
-          clearTimeout(timer);
-        }
-        const exitCode = await proc.exited;
-        const result = framework === "go" ? parseGoTestOutput(output2, exitCode) : framework === "cargo" ? parseCargoTestOutput(output2, exitCode) : framework === "deno" ? parseDenoTestOutput(output2, exitCode) : parseTestOutput(output2);
-        logDebugEvent("run_tests.complete", {
-          test_file,
-          framework,
-          outputLength: output2.length,
-          resultLength: result.length,
-          savings: output2.length > 0 ? Math.round((1 - result.length / output2.length) * 100) : 0
-        });
-        return result;
-      } catch (error62) {
-        const msg = error62 instanceof Error ? error62.message : String(error62);
-        logDebugEvent("run_tests.error", { test_file, error: msg });
-        return `Error running tests for ${test_file}: ${msg}`;
-      }
-    }
-  });
-});
-
-// src/tools/solution-confidence.ts
-var exports_solution_confidence = {};
-__export(exports_solution_confidence, {
-  solutionConfidenceTool: () => solutionConfidenceTool
-});
-function fullSuiteCommand(framework) {
-  switch (framework) {
-    case "phpunit":
-      return ["php", "vendor/bin/phpunit", "--no-coverage"];
-    case "vitest":
-      return ["bun", "x", "vitest", "run"];
-    case "jest":
-      return ["bun", "x", "jest"];
-    case "bun":
-    case "auto":
-    default:
-      return ["bun", "test"];
-  }
-}
-async function runWithTimeout(cmd, cwd, timeoutMs) {
-  const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
-  const timeout = new Promise((_2, reject) => setTimeout(() => {
-    proc.kill();
-    reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${cmd.join(" ")}`));
-  }, timeoutMs));
-  const collect = async () => {
-    const stdout = await new Response(proc.stdout).text();
-    const stderr = await new Response(proc.stderr).text();
-    const exitCode = await proc.exited;
-    return { exitCode, output: `${stdout}
-${stderr}` };
-  };
-  return Promise.race([collect(), timeout]);
-}
-var solutionConfidenceTool;
-var init_solution_confidence = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_run_tests();
-  solutionConfidenceTool = tool({
-    description: `Score how likely a fix actually resolved the problem. Runs the project test suite and inspects uncommitted changes via git directly. Reports errors instead of hiding them.`,
-    args: {
-      description: tool.schema.string().describe("Description of the fix \u2014 used for logging and context"),
-      evidence: tool.schema.string().optional().describe("Optional JSON array of evidence strings (e.g., test file paths, KB entry keys)"),
-      directory: tool.schema.string().optional().describe("Working directory (defaults to the project directory). Use to score a foreign repo.")
-    },
-    async execute(args2, ctx) {
-      const directory = args2.directory ?? ctx.directory;
-      logDebugEvent("solution_confidence.start", { description: args2.description.substring(0, 60) });
-      const errors3 = [];
-      const risks = [];
-      let testsPassed = null;
-      let coverageChecked;
-      try {
-        const framework = detectFramework(directory);
-        const { exitCode } = await runWithTimeout(fullSuiteCommand(framework), directory, 120000);
-        testsPassed = exitCode === 0;
-        if (!testsPassed) {
-          risks.push(`Test suite exited with code ${exitCode}`);
-        }
-      } catch (err2) {
-        errors3.push(`tests: ${err2 instanceof Error ? err2.message : String(err2)}`);
-      }
-      try {
-        const status = await runWithTimeout(["git", "-C", directory, "status", "--porcelain"], directory, 15000);
-        if (status.exitCode !== 0) {
-          throw new Error(`git status exited ${status.exitCode}`);
-        }
-        coverageChecked = true;
-        const changed = status.output.trim().split(`
-`).filter((l) => l.trim());
-        const sourceChanged = changed.filter((l) => {
-          const path = l.slice(3).trim();
-          return path !== "" && !/\.(test|spec)\.[a-z0-9]+$/i.test(path);
-        });
-        if (sourceChanged.length > 0) {
-          const diff = await runWithTimeout(["git", "-C", directory, "diff", "--stat", "HEAD"], directory, 15000);
-          const statLines = diff.output.trim().split(`
-`).filter((l) => l.trim());
-          const lastLine = statLines.pop() ?? "";
-          const fileCountMatch = lastLine.match(/(\d+) files? changed/);
-          const fileCount = fileCountMatch ? parseInt(fileCountMatch[1], 10) : sourceChanged.length;
-          risks.push(`Uncommitted changes in ${sourceChanged.length} source file(s) \u2014 verify tests cover them`);
-          if (fileCount >= 10) {
-            risks.push("High blast radius \u2014 uncommitted changes touch many files");
-          }
-        }
-      } catch (err2) {
-        coverageChecked = null;
-        errors3.push(`coverage: ${err2 instanceof Error ? err2.message : String(err2)}`);
-      }
-      let score = 0;
-      if (testsPassed === true)
-        score += 0.5;
-      if (coverageChecked === true)
-        score += 0.5;
-      let verdict;
-      if (score >= 0.75)
-        verdict = "likely_fixed";
-      else if (score >= 0.45)
-        verdict = "uncertain";
-      else
-        verdict = "band_aid";
-      logDebugEvent("solution_confidence.complete", { score, verdict, errorCount: errors3.length });
-      const result = {
-        confidence: Math.round(score * 100) / 100,
-        verdict,
-        risks,
-        errors: errors3,
-        checks: { tests: testsPassed, coverage: coverageChecked }
-      };
-      return {
-        title: `Confidence: ${result.verdict} (${result.confidence})`,
-        output: JSON.stringify(result, null, 2),
-        metadata: result
-      };
-    }
-  });
-});
-
-// package.json
-var package_default;
-var init_package = __esm(() => {
-  package_default = {
-    name: "@four-bytes/four-mcp-supertools",
-    version: "0.22.3",
-    description: "Token-efficient supertools for opencode agents \u2014 patch_file via unified diff and more",
-    type: "module",
-    bin: {
-      "four-mcp-supertools": "./dist/cli.js"
-    },
-    exports: {
-      "./server": {
-        types: "./dist/four-opencode-supertools.d.ts",
-        import: "./dist/four-opencode-supertools.js"
-      },
-      "./mcp": "./dist/mcp.js",
-      "./cli": "./dist/cli.js"
-    },
-    files: [
-      "dist"
-    ],
-    repository: {
-      type: "git",
-      url: "https://github.com/four-bytes/four-mcp-supertools"
-    },
-    publishConfig: {
-      access: "public"
-    },
-    license: "Apache-2.0",
-    author: "Four Bytes",
-    scripts: {
-      postinstall: "bun run build",
-      clean: "rm -rf dist",
-      build: "bun run clean && bun run scripts/build.ts",
-      test: "bun test",
-      lint: "eslint src/ tests/",
-      typecheck: "tsc --noEmit",
-      "check:claude-plugin": "bun run scripts/check-claude-plugin.ts",
-      "sync:claude-plugin": "bun run scripts/sync-claude-plugin.ts",
-      "audit:gate": "bun run scripts/audit-gate.ts"
-    },
-    dependencies: {
-      "@four-bytes/opencode-plugin-lib": "github:four-bytes/four-opencode-plugin-lib#v0.17.0",
-      "@modelcontextprotocol/sdk": "1.32.3",
-      "@opencode-ai/plugin": "1.19.6",
-      "tree-sitter-php": "^0.24.2",
-      "web-tree-sitter": "^0.26.9"
-    },
-    devDependencies: {
-      "@eslint/js": "^10.0.1",
-      "@four-bytes/four-ai-coreset": "git+ssh://git@github.com/four-bytes/four-ai-coreset.git#v0.2.1",
-      "@types/bun": "~1.3.14",
-      "@typescript-eslint/eslint-plugin": "8.62.1",
-      "@typescript-eslint/parser": "8.61.0",
-      "bun-types": "latest",
-      eslint: "^10.6.0",
-      "eslint-config-prettier": "10.1.8",
-      "eslint-plugin-prettier": "^5.5.6",
-      prettier: "^3.9.4",
-      typescript: "^5.7.3",
-      "typescript-eslint": "^8.61.0"
-    },
-    overrides: {
-      "cross-spawn": "^7.1.1",
-      effect: "^4.1.0",
-      semver: "^7.8.6",
-      zod: "^4.6.6"
-    }
-  };
-});
-
-// src/tools/lint-file.ts
-var exports_lint_file = {};
-__export(exports_lint_file, {
-  parseTscOutput: () => parseTscOutput,
-  parseDenoLintJson: () => parseDenoLintJson,
-  parseDenoCheckOutput: () => parseDenoCheckOutput,
-  parseClippyJson: () => parseClippyJson,
-  parseCargoWorkspaceRoot: () => parseCargoWorkspaceRoot,
-  lintFileTool: () => lintFileTool,
-  findVendorBinary: () => findVendorBinary,
-  findTsconfigRoot: () => findTsconfigRoot,
-  findTscBinary: () => findTscBinary,
-  findGoModuleRoot: () => findGoModuleRoot,
-  findDenoRoot: () => findDenoRoot,
-  findCargoRoot: () => findCargoRoot,
-  buildLintCommand: () => buildLintCommand
-});
-import { existsSync as existsSync10 } from "fs";
-import { basename as basename5, dirname as dirname4, extname, join as join8, relative as relative3, resolve as resolve7, sep } from "path";
-import { fileURLToPath } from "url";
-var {$ } = globalThis.Bun;
-function detectLinter(filePath) {
-  const ext = extname(filePath).toLowerCase();
-  switch (ext) {
-    case ".ts":
-    case ".tsx":
-    case ".js":
-    case ".jsx":
-    case ".mjs":
-    case ".cjs":
-      return findDenoRoot(filePath) ? "deno" : "eslint";
-    case ".php":
-      return "phpstan";
-    case ".py":
-      return "ruff";
-    case ".go":
-      return "golangci";
-    case ".rs":
-      return "clippy";
-    default:
-      return "eslint";
-  }
-}
-function buildLintCommand(linter, filePath, moduleRoot) {
-  switch (linter) {
-    case "golangci": {
-      const target = goPackageTarget(moduleRoot ?? findGoModuleRoot(filePath) ?? ".", filePath);
-      return {
-        cmd: ["golangci-lint", "run", "--show-stats=false", target],
-        timeout: 120000
-      };
-    }
-    case "eslint":
-      return { cmd: ["bun", "x", "eslint", filePath, "--format", "stylish"], timeout: 30000 };
-    case "phpstan": {
-      const start2 = dirname4(resolve7(moduleRoot ?? process.cwd(), filePath));
-      const vendor = findVendorBinary("phpstan", start2);
-      const binary2 = vendor ? ["php", vendor] : ["phpstan"];
-      return {
-        cmd: [...binary2, "analyse", filePath, "--error-format=raw", "--no-progress"],
-        timeout: 60000
-      };
-    }
-    case "pint": {
-      const start2 = dirname4(resolve7(moduleRoot ?? process.cwd(), filePath));
-      const vendor = findVendorBinary("pint", start2);
-      const binary2 = vendor ? ["php", vendor] : ["php", "vendor/bin/pint"];
-      return {
-        cmd: [...binary2, filePath, "--test", "--format=json"],
-        timeout: 30000
-      };
-    }
-    case "ruff":
-      return { cmd: ["ruff", "check", filePath, "--output-format=concise"], timeout: 30000 };
-    case "clippy":
-      return {
-        cmd: ["cargo", "clippy", "--all-targets", "--message-format=json"],
-        timeout: 180000
-      };
-    case "tsc": {
-      const root = moduleRoot ?? findTsconfigRoot(filePath) ?? ".";
-      return { cmd: ["bun", "x", "tsc", "--noEmit", "-p", root], timeout: 180000 };
-    }
-    case "deno":
-      return { cmd: ["deno", "lint", "--json", filePath], timeout: 30000 };
-    default:
-      return { cmd: ["bun", "x", "eslint", filePath], timeout: 30000 };
-  }
-}
-function findTscBinary(root, deps = { which: (name2) => Bun.which(name2), exists: (path) => existsSync10(path) }) {
-  let dir = resolve7(root);
-  for (;; ) {
-    const bin = join8(dir, "node_modules", ".bin", "tsc");
-    if (deps.exists(bin))
-      return bin;
-    const parent = dirname4(dir);
-    if (parent === dir)
-      break;
-    dir = parent;
-  }
-  return deps.which("tsc");
-}
-function findVendorBinary(name2, startDir, deps = { exists: (path) => existsSync10(path) }) {
-  let dir = resolve7(startDir);
-  for (;; ) {
-    const bin = join8(dir, "vendor", "bin", name2);
-    if (deps.exists(bin))
-      return bin;
-    const parent = dirname4(dir);
-    if (parent === dir)
-      break;
-    dir = parent;
-  }
-  return null;
-}
-async function runCommand(cmd, cwd, timeout) {
-  try {
-    const result = await $`${cmd}`.cwd(cwd).quiet().nothrow();
-    return {
-      output: result.stdout.toString() + result.stderr.toString(),
-      exitCode: result.exitCode
-    };
-  } catch {
-    const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
-    const timeoutPromise = new Promise((_2, reject) => setTimeout(() => reject(new Error("timeout")), timeout));
-    try {
-      const output2 = await Promise.race([new Response(proc.stdout).text(), timeoutPromise]);
-      return { output: output2, exitCode: await proc.exited };
-    } catch {
-      proc.kill();
-      return { output: "", exitCode: null };
-    }
-  }
-}
-function displayPath(absFile) {
-  const rel = relative3(process.cwd(), absFile).split(sep).join("/");
-  if (rel && !rel.startsWith(".."))
-    return rel;
-  return basename5(absFile);
-}
-function denoUrlToPath(filename) {
-  if (filename.startsWith("file://")) {
-    try {
-      return fileURLToPath(filename);
-    } catch {
-      return filename;
-    }
-  }
-  return resolve7(filename);
-}
-function stripAnsi(text) {
-  return text.replace(ANSI_PATTERN, "");
-}
-function parseTscOutput(output2, targetFile, tsconfigDir) {
-  const errors3 = [];
-  const warnings = [];
-  const target = resolve7(targetFile);
-  const root = resolve7(tsconfigDir);
-  for (const rawLine of output2.split(`
-`)) {
-    const line = rawLine.trim();
-    if (!line)
-      continue;
-    const match = line.match(/^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.*)$/);
-    if (!match)
-      continue;
-    const [, rawPath, lineNo, col, level, code, message] = match;
-    const absFile = resolve7(root, rawPath);
-    if (absFile !== target)
-      continue;
-    const relPath = relative3(root, absFile).split(sep).join("/");
-    const formatted = `${relPath}:${lineNo}:${col} ${level}: ${message} [${code}]`;
-    if (level === "error")
-      errors3.push(formatted);
-    else
-      warnings.push(formatted);
-  }
-  return { errors: errors3, warnings, errorCount: errors3.length, warningCount: warnings.length };
-}
-function parseDenoLintJson(output2, targetFile) {
-  const errors3 = [];
-  const warnings = [];
-  const target = resolve7(targetFile);
-  let parsed;
-  try {
-    parsed = JSON.parse(output2);
-  } catch {
-    return { errors: errors3, warnings, errorCount: 0, warningCount: 0 };
-  }
-  const diagnostics = parsed.diagnostics;
-  if (!Array.isArray(diagnostics)) {
-    return { errors: errors3, warnings, errorCount: 0, warningCount: 0 };
-  }
-  for (const raw of diagnostics) {
-    const diagnostic = raw;
-    if (typeof diagnostic.filename !== "string")
-      continue;
-    if (resolve7(denoUrlToPath(diagnostic.filename)) !== target)
-      continue;
-    const line = diagnostic.range?.start?.line ?? 0;
-    const col = (diagnostic.range?.start?.col ?? 0) + 1;
-    const code = diagnostic.code ?? "deno-lint";
-    const message = diagnostic.message ?? "";
-    errors3.push(`${displayPath(target)}:${line}:${col} error: ${message} [${code}]`);
-  }
-  return { errors: errors3, warnings, errorCount: errors3.length, warningCount: warnings.length };
-}
-function parseDenoCheckOutput(output2, targetFile, root = process.cwd()) {
-  const errors3 = [];
-  const warnings = [];
-  const target = resolve7(targetFile);
-  let header = null;
-  for (const rawLine of stripAnsi(output2).split(`
-`)) {
-    const line = rawLine.trim();
-    const headerMatch = line.match(/^(?:error:\s*)?(TS\d+)\s+\[(ERROR|WARNING)\]:\s*(.*)$/);
-    if (headerMatch) {
-      header = {
-        code: headerMatch[1],
-        level: headerMatch[2] === "ERROR" ? "error" : "warning",
-        message: headerMatch[3]
-      };
-      continue;
-    }
-    if (!header)
-      continue;
-    const atMatch = line.match(/^at\s+(.+?):(\d+):(\d+)$/);
-    if (!atMatch)
-      continue;
-    const rawPath = atMatch[1].startsWith("file://") ? denoUrlToPath(atMatch[1]) : atMatch[1];
-    const absFile = resolve7(root, rawPath);
-    if (absFile === target) {
-      const formatted = `${displayPath(target)}:${atMatch[2]}:${atMatch[3]} ${header.level}: ${header.message} [${header.code}]`;
-      if (header.level === "error")
-        errors3.push(formatted);
-      else
-        warnings.push(formatted);
-    }
-    header = null;
-  }
-  return { errors: errors3, warnings, errorCount: errors3.length, warningCount: warnings.length };
-}
-function formatDiagnosticResult(filePath, linter, parsed) {
-  if (parsed.errorCount === 0 && parsed.warningCount === 0) {
-    return `\u2705 No lint errors in ${filePath}`;
-  }
-  const lines = [
-    `Lint results for ${filePath} (${linter}):`,
-    `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
-  ];
-  if (parsed.errors.length > 0) {
-    lines.push(`
-Errors:`);
-    lines.push(...parsed.errors.map((e) => `  ${e}`));
-  }
-  if (parsed.warnings.length > 0) {
-    lines.push(`
-Warnings:`);
-    lines.push(...parsed.warnings.map((w) => `  ${w}`));
-  }
-  return lines.join(`
-`);
-}
-function parseClippyJson(output2, targetFile, cargoRoot, workspaceRoot) {
-  const errors3 = [];
-  const warnings = [];
-  const target = resolve7(targetFile);
-  const pathRoot = resolve7(workspaceRoot ?? cargoRoot);
-  for (const rawLine of output2.split(`
-`)) {
-    const line = rawLine.trim();
-    if (!line)
-      continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const entry = parsed;
-    if (entry.reason !== "compiler-message" || !entry.message)
-      continue;
-    const level = entry.message.level;
-    if (level !== "error" && level !== "warning")
-      continue;
-    const spans = entry.message.spans ?? [];
-    const span = spans.find((s2) => {
-      if (typeof s2.file_name !== "string")
-        return false;
-      return resolve7(pathRoot, s2.file_name) === target;
-    });
-    if (!span)
-      continue;
-    const absSpan = resolve7(pathRoot, span.file_name);
-    const relPath = relative3(pathRoot, absSpan).split(sep).join("/");
-    const code = entry.message.code?.code;
-    const formatted = `${relPath}:${span.line_start ?? 0}:${span.column_start ?? 0} ${level}: ${entry.message.message ?? ""}${code ? ` [${code}]` : ""}`;
-    if (level === "error") {
-      errors3.push(formatted);
-    } else {
-      warnings.push(formatted);
-    }
-  }
-  return {
-    errors: errors3,
-    warnings,
-    errorCount: errors3.length,
-    warningCount: warnings.length
-  };
-}
-function parseEslintOutput(output2) {
-  const errors3 = [];
-  const warnings = [];
-  let errorCount = 0;
-  let warningCount = 0;
-  const lines = output2.split(`
-`);
-  for (const line of lines) {
-    if (line.includes("error") && !line.includes("\u2716")) {
-      errors3.push(line.trim());
-      errorCount++;
-    } else if (line.includes("warning")) {
-      warnings.push(line.trim());
-      warningCount++;
-    }
-  }
-  const summaryMatch = output2.match(/(\d+) error\(s\).*?(\d+) warning\(s\)/);
-  if (summaryMatch) {
-    errorCount = Math.max(errorCount, parseInt(summaryMatch[1], 10));
-    warningCount = Math.max(warningCount, parseInt(summaryMatch[2], 10));
-  }
-  return { errors: errors3, warnings, errorCount, warningCount };
-}
-var TS_JS_EXTENSIONS, ANSI_ESCAPE, ANSI_PATTERN, lintFileTool;
-var init_lint_file = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_go_module();
-  init_rust_module();
-  init_ts_module();
-  TS_JS_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
-  ANSI_ESCAPE = String.fromCharCode(27);
-  ANSI_PATTERN = new RegExp(`${ANSI_ESCAPE}\\[[0-9;]*m`, "g");
-  lintFileTool = tool({
-    description: `Run a linter on a specific file and return only errors and warnings. Saves ~60% tokens vs. bash\u2192read\u2192parse.
-
-Auto-detects the appropriate linter based on file extension:
-- .ts/.tsx/.js/.jsx/.mjs/.cjs \u2192 Deno lint + deno check in a Deno project, else ESLint (add typecheck: true for tsc --noEmit)
-- .php \u2192 PHPStan (or pint with linter: "pint")
-- .py \u2192 Ruff
-- .go \u2192 golangci-lint (lints the file's package, run from the nearest go.mod)
-- .rs \u2192 cargo clippy --all-targets (crate incl. tests/benches/examples; diagnostics filtered to the exact file, paths normalised against the Cargo workspace root)
-
-Returns structured output: error count, warning count, and formatted error list.`,
-    args: {
-      file_path: tool.schema.string().describe("Absolute path to the file to lint"),
-      directory: tool.schema.string().optional().describe("Working directory for the linter (defaults to the project directory). Use to lint a foreign repo."),
-      linter: tool.schema.string().optional().describe('Override auto-detection: "eslint", "phpstan", "pint", "ruff", "golangci", "clippy", "tsc", "deno", or "auto" (default)'),
-      typecheck: tool.schema.boolean().optional().describe("Run tsc --noEmit for TS/JS files in addition to the linter; ignored for Deno projects")
-    },
-    async execute(args2, ctx) {
-      const { file_path, linter: linterArg, typecheck } = args2;
-      const directory = args2.directory ?? ctx.directory;
-      logDebugEvent("lint_file.start", { file_path, linter: linterArg });
-      try {
-        if (!existsSync10(file_path)) {
-          return `Error: File not found: ${file_path}`;
-        }
-        const linter = linterArg || detectLinter(file_path);
-        const absFile = resolve7(directory, file_path);
-        const isTsJs = TS_JS_EXTENSIONS.has(extname(file_path).toLowerCase());
-        if (linter === "phpstan" || linter === "pint") {
-          const vendor = findVendorBinary(linter, dirname4(absFile));
-          const available = linter === "phpstan" ? Boolean(vendor ?? Bun.which("phpstan")) : Boolean(vendor);
-          if (!available) {
-            return linter === "phpstan" ? "\u26A0\uFE0F phpstan not found. Install it in the project (composer require --dev phpstan/phpstan) so vendor/bin/phpstan exists, or put phpstan on PATH." : "\u26A0\uFE0F pint not found. Install it in the project (composer require --dev laravel/pint) so vendor/bin/pint exists.";
-          }
-        }
-        if (linter === "deno") {
-          const denoRoot = findDenoRoot(absFile);
-          if (!denoRoot) {
-            return `Error: No deno.json/deno.jsonc found above ${file_path}`;
-          }
-          if (!Bun.which("deno")) {
-            return "\u26A0\uFE0F deno not found. Install Deno: https://deno.land/#installation";
-          }
-          const lint = await runCommand(["deno", "lint", "--json", absFile], denoRoot, 30000);
-          const check2 = await runCommand(["deno", "check", absFile], denoRoot, 180000);
-          const lintParsed = parseDenoLintJson(lint.output, absFile);
-          const checkParsed = parseDenoCheckOutput(check2.output, absFile, denoRoot);
-          const merged = {
-            errors: [...lintParsed.errors, ...checkParsed.errors],
-            warnings: [...lintParsed.warnings, ...checkParsed.warnings],
-            errorCount: lintParsed.errorCount + checkParsed.errorCount,
-            warningCount: lintParsed.warningCount + checkParsed.warningCount
-          };
-          if (merged.errorCount === 0 && merged.warningCount === 0) {
-            if (lint.exitCode === 0 && check2.exitCode === 0) {
-              return `\u2705 No lint errors in ${file_path}`;
-            }
-            const tail = `${lint.output}
-${check2.output}`.trim().split(`
-`).slice(-20).join(`
-`);
-            return `Error: deno lint/check failed (exit ${check2.exitCode ?? lint.exitCode}) for ${file_path}:
-${tail}`;
-          }
-          logDebugEvent("lint_file.complete", { file_path, exitCode: check2.exitCode });
-          return formatDiagnosticResult(file_path, "deno", merged);
-        }
-        if (linter === "tsc") {
-          const tsconfigRoot = findTsconfigRoot(absFile);
-          if (!tsconfigRoot) {
-            return "tsc: no tsconfig.json found \u2014 type-check skipped";
-          }
-          if (!findTscBinary(tsconfigRoot)) {
-            return "\u26A0\uFE0F tsc not available (bun x tsc)";
-          }
-          const { cmd: cmd2, timeout: timeout2 } = buildLintCommand("tsc", absFile, tsconfigRoot);
-          const check2 = await runCommand(cmd2, tsconfigRoot, timeout2);
-          const parsed = parseTscOutput(check2.output, absFile, tsconfigRoot);
-          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
-            if (check2.exitCode === 0) {
-              return `\u2705 No lint errors in ${file_path}`;
-            }
-            const tail = check2.output.trim().split(`
-`).slice(-20).join(`
-`);
-            return `Error: tsc failed (exit ${check2.exitCode}) for ${file_path}:
-${tail}`;
-          }
-          logDebugEvent("lint_file.complete", { file_path, exitCode: check2.exitCode });
-          return formatDiagnosticResult(file_path, "tsc", parsed);
-        }
-        let cwd = directory;
-        let cargoRoot = null;
-        let cargoWorkspaceRoot = null;
-        if (linter === "golangci") {
-          const moduleRoot = findGoModuleRoot(resolve7(directory, file_path));
-          if (!moduleRoot) {
-            return `Error: No go.mod found above ${file_path}`;
-          }
-          cwd = moduleRoot;
-        } else if (linter === "clippy") {
-          cargoRoot = findCargoRoot(resolve7(directory, file_path));
-          if (!cargoRoot) {
-            return `Error: No Cargo.toml found above ${file_path}`;
-          }
-          cwd = cargoRoot;
-          if (!Bun.which("cargo")) {
-            return "\u26A0\uFE0F cargo not found. Install the Rust toolchain: https://rustup.rs (and run: rustup component add clippy)";
-          }
-          try {
-            const metadata2 = await $`${CARGO_METADATA_ARGS}`.cwd(cargoRoot).quiet().nothrow();
-            if (metadata2.exitCode === 0) {
-              cargoWorkspaceRoot = parseCargoWorkspaceRoot(metadata2.stdout.toString());
-            }
-          } catch {
-            cargoWorkspaceRoot = null;
-          }
-        }
-        const { cmd, timeout } = buildLintCommand(linter, file_path, cwd);
-        logDebugEvent("lint_file.command", { cmd: cmd.join(" "), linter });
-        let output2;
-        let exitCode;
-        try {
-          const result2 = await $`${cmd}`.cwd(cwd).quiet().nothrow();
-          output2 = result2.stdout.toString() + result2.stderr.toString();
-          exitCode = result2.exitCode;
-        } catch {
-          const proc = Bun.spawn(cmd, {
-            cwd,
-            stdout: "pipe",
-            stderr: "pipe"
-          });
-          const timeoutPromise = new Promise((_2, reject) => setTimeout(() => reject(new Error("timeout")), timeout));
-          const raceResult = await Promise.race([
-            new Response(proc.stdout).text().then((t2) => ({ stdout: t2, stderr: "", exitCode: proc.exitCode })),
-            timeoutPromise
-          ]);
-          output2 = raceResult.stdout;
-          exitCode = raceResult.exitCode;
-        }
-        let result;
-        if (linter === "clippy") {
-          const root = cargoRoot ?? cwd;
-          const parsed = parseClippyJson(output2, resolve7(directory, file_path), root, cargoWorkspaceRoot ?? undefined);
-          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
-            if (exitCode === 0) {
-              result = `\u2705 No lint errors in ${file_path}`;
-            } else {
-              const tail = output2.trim().split(`
-`).slice(-30).join(`
-`);
-              result = `Error: cargo clippy failed (exit ${exitCode}) for ${file_path}:
-${tail}`;
-            }
-          } else {
-            const lines = [
-              `Lint results for ${file_path} (clippy):`,
-              `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
-            ];
-            if (parsed.errors.length > 0) {
-              lines.push(`
-Errors:`);
-              lines.push(...parsed.errors.map((e) => `  ${e}`));
-            }
-            if (parsed.warnings.length > 0) {
-              lines.push(`
-Warnings:`);
-              lines.push(...parsed.warnings.map((w) => `  ${w}`));
-            }
-            result = lines.join(`
-`);
-          }
-        } else if (linter === "eslint") {
-          const parsed = parseEslintOutput(output2);
-          const notes = [];
-          if (typecheck && isTsJs && !findDenoRoot(absFile)) {
-            const tsconfigRoot = findTsconfigRoot(absFile);
-            if (!tsconfigRoot) {
-              notes.push("tsc: no tsconfig.json found \u2014 type-check skipped");
-            } else {
-              const tsc = buildLintCommand("tsc", absFile, tsconfigRoot);
-              const check2 = await runCommand(tsc.cmd, tsconfigRoot, tsc.timeout);
-              const tscParsed = parseTscOutput(check2.output, absFile, tsconfigRoot);
-              parsed.errors.push(...tscParsed.errors);
-              parsed.warnings.push(...tscParsed.warnings);
-              parsed.errorCount += tscParsed.errorCount;
-              parsed.warningCount += tscParsed.warningCount;
-            }
-          }
-          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
-            result = [`\u2705 No lint errors in ${file_path}`, ...notes].join(`
-`);
-          } else {
-            const lines = [
-              `Lint results for ${file_path} (${linter}):`,
-              `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
-            ];
-            if (parsed.errors.length > 0) {
-              lines.push(`
-Errors:`);
-              lines.push(...parsed.errors.map((e) => `  ${e}`));
-            }
-            if (parsed.warnings.length > 0) {
-              lines.push(`
-Warnings:`);
-              lines.push(...parsed.warnings.map((w) => `  ${w}`));
-            }
-            lines.push(...notes);
-            result = lines.join(`
-`);
-          }
-        } else if (linter === "golangci" && exitCode !== 0 && exitCode !== 1) {
-          result = `Error: golangci-lint failed (exit ${exitCode}) for ${file_path}:
-${output2.trim()}`;
-        } else {
-          const lines = output2.split(`
-`).filter((l) => l.trim().length > 0);
-          if (exitCode === 0) {
-            result = `\u2705 No lint errors in ${file_path}`;
-          } else {
-            result = [
-              `Lint results for ${file_path} (${linter}):`,
-              ...lines.map((l) => `  ${l}`)
-            ].join(`
-`);
-          }
-        }
-        logDebugEvent("lint_file.complete", { file_path, exitCode });
-        return result;
-      } catch (error62) {
-        const msg = error62 instanceof Error ? error62.message : String(error62);
-        logDebugEvent("lint_file.error", { file_path, error: msg });
-        return `Error linting ${file_path}: ${msg}`;
-      }
-    }
-  });
-});
-
-// src/lib/gate.ts
-import { createHash } from "crypto";
-import {
-  existsSync as existsSync11,
-  mkdirSync,
-  readdirSync as readdirSync3,
-  readFileSync as readFileSync8,
-  statSync as statSync5,
-  unlinkSync as unlinkSync2,
-  writeFileSync as writeFileSync5
-} from "fs";
-import { join as join9, resolve as resolve8 } from "path";
-async function runGit(cwd, args2) {
-  try {
-    const proc = Bun.spawn(["git", ...args2], {
-      cwd,
-      stdout: "pipe",
-      stderr: "pipe"
-    });
-    const [out2, err2] = await Promise.all([
-      new Response(proc.stdout).arrayBuffer(),
-      new Response(proc.stderr).text()
-    ]);
-    const exitCode = await proc.exited;
-    return { ok: exitCode === 0, exitCode, stdout: new Uint8Array(out2), stderr: err2 };
-  } catch (error62) {
-    return {
-      ok: false,
-      exitCode: null,
-      stdout: new Uint8Array,
-      stderr: error62 instanceof Error ? error62.message : String(error62)
-    };
-  }
-}
-function gitText(result) {
-  return decoder.decode(result.stdout);
-}
-async function findGitDir(cwd) {
-  if (!existsSync11(cwd))
-    return null;
-  const result = await runGit(cwd, ["rev-parse", "--git-dir"]);
-  if (!result.ok)
-    return null;
-  const raw = gitText(result).trim();
-  if (!raw)
-    return null;
-  return resolve8(cwd, raw);
-}
-async function computeTreeFingerprint(cwd) {
-  const hash2 = createHash("sha256");
-  const headResult = await runGit(cwd, ["rev-parse", "--verify", "HEAD"]);
-  const head = headResult.ok ? gitText(headResult).trim() : null;
-  hash2.update(Buffer.from(`head:${head ?? "none"}
-`, "utf8"));
-  if (head) {
-    const diff = await runGit(cwd, ["diff", "HEAD", "--binary"]);
-    hash2.update(Buffer.from(diff.stdout));
-  } else {
-    const unstaged = await runGit(cwd, ["diff", "--binary"]);
-    hash2.update(Buffer.from(unstaged.stdout));
-    const staged = await runGit(cwd, ["diff", "--cached", "--binary"]);
-    hash2.update(Buffer.from(staged.stdout));
-  }
-  const untracked = await runGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
-  const paths = gitText(untracked).split("\x00").filter((path) => path.length > 0).sort();
-  for (const relPath of paths) {
-    hash2.update(Buffer.from(`${relPath}\x00`, "utf8"));
-    let bytes;
-    try {
-      bytes = readFileSync8(resolve8(cwd, relPath));
-    } catch {
-      bytes = new Uint8Array;
-    }
-    hash2.update(Buffer.from(bytes));
-    hash2.update(Buffer.from("\x00"));
-  }
-  return hash2.digest("hex");
-}
-async function readHead(cwd) {
-  const result = await runGit(cwd, ["rev-parse", "--verify", "HEAD"]);
-  if (!result.ok)
-    return null;
-  const value = gitText(result).trim();
-  return value.length > 0 ? value : null;
-}
-function stampPath(gitDir) {
-  return join9(gitDir, GATE_STAMP_FILE);
-}
-function isStringList(value) {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-function isStampStep(value) {
-  if (typeof value !== "object" || value === null)
-    return false;
-  const { name: name2, ok, command } = value;
-  return typeof name2 === "string" && typeof ok === "boolean" && (command === undefined || isStringList(command));
-}
-function isStamp(value) {
-  if (typeof value !== "object" || value === null)
-    return false;
-  const stamp = value;
-  return stamp.version === 1 && typeof stamp.tool === "string" && typeof stamp.toolVersion === "string" && typeof stamp.fingerprint === "string" && (stamp.head === null || typeof stamp.head === "string") && typeof stamp.gatedAt === "string" && (stamp.overall === "green" || stamp.overall === "red") && Array.isArray(stamp.steps) && stamp.steps.every(isStampStep) && (stamp.notRun === undefined || isStringList(stamp.notRun));
-}
-function readStamp(gitDir) {
-  let raw;
-  try {
-    raw = readFileSync8(stampPath(gitDir), "utf8");
-  } catch {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    return isStamp(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function writeStamp(gitDir, stamp) {
-  writeFileSync5(stampPath(gitDir), `${JSON.stringify(stamp, null, 2)}
-`, "utf8");
-}
-async function verifyStamp(cwd) {
-  const gitDir = await findGitDir(cwd);
-  if (!gitDir)
-    return { state: "missing", stamp: null };
-  const stamp = readStamp(gitDir);
-  if (!stamp)
-    return { state: "missing", stamp: null };
-  const fingerprint = await computeTreeFingerprint(cwd);
-  if (fingerprint !== stamp.fingerprint)
-    return { state: "stale", stamp };
-  return { state: stamp.overall === "green" ? "fresh-green" : "fresh-red", stamp };
-}
-function isFile(path) {
-  try {
-    return statSync5(path).isFile();
-  } catch {
-    return false;
-  }
-}
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync8(path, "utf8"));
-  } catch {
-    return null;
-  }
-}
-function readPackage(dir) {
-  return readJson(join9(dir, "package.json"));
-}
-function denoEntry(root) {
-  for (const name2 of ["deno.json", "deno.jsonc"]) {
-    const path = join9(root, name2);
-    if (!isFile(path))
-      continue;
-    const json2 = readJson(path);
-    const exportsField = json2?.exports;
-    if (typeof exportsField === "string" && exportsField.length > 0)
-      return exportsField;
-    if (typeof exportsField === "object" && exportsField !== null) {
-      for (const value of Object.values(exportsField)) {
-        if (typeof value === "string" && value.length > 0)
-          return value;
-      }
-    }
-  }
-  for (const candidate of ["mod.ts", "main.ts", "src/main.ts"]) {
-    if (isFile(join9(root, candidate)))
-      return candidate;
-  }
-  return null;
-}
-async function listConsoleCommands(consolePath, cwd) {
-  const commands = new Set;
-  try {
-    const proc = Bun.spawn(["php", consolePath, "list", "--format=json"], {
-      cwd,
-      stdout: "pipe",
-      stderr: "pipe"
-    });
-    const [out2] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text()
-    ]);
-    const exitCode = await proc.exited;
-    if (exitCode !== 0)
-      return commands;
-    const parsing = JSON.parse(out2);
-    if (!Array.isArray(parsing.commands))
-      return commands;
-    for (const command of parsing.commands) {
-      if (typeof command.name === "string")
-        commands.add(command.name);
-    }
-  } catch {}
-  return commands;
-}
-function cloneStep(step) {
-  return {
-    name: step.name,
-    command: [...step.command],
-    ...step.cwd !== undefined ? { cwd: step.cwd } : {},
-    ...step.env !== undefined ? { env: { ...step.env } } : {},
-    ...step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {},
-    ...step.hint !== undefined ? { hint: step.hint } : {}
-  };
-}
-async function raceUnavailableReason(cwd, probe) {
-  const options = {
-    cwd,
-    env: { ...process.env },
-    timeoutMs: RACE_PROBE_TIMEOUT_MS
-  };
-  const args2 = ["-run=^$", "unicode/utf8"];
-  try {
-    const race = await probe(["go", "test", "-race", ...args2], options);
-    if (race.exitCode === 0 || race.timedOut)
-      return null;
-    const plain = await probe(["go", "test", ...args2], options);
-    if (plain.exitCode !== 0)
-      return null;
-    const lines = race.output.split(`
-`).map((line) => line.trim());
-    return lines.find((line) => line !== "" && !line.startsWith("#") && !line.startsWith("FAIL")) ?? `the probe exited with code ${race.exitCode}`;
-  } catch {
-    return null;
-  }
-}
-function hasDenoTestFiles(dir) {
-  let inspected = 0;
-  let visitedDirs = 0;
-  function scan(current) {
-    if (visitedDirs >= DENO_SCAN_MAX_DIRS)
-      return false;
-    visitedDirs += 1;
-    let entries;
-    try {
-      entries = readdirSync3(current, { withFileTypes: true });
-    } catch {
-      return false;
-    }
-    for (const entry of entries) {
-      if (inspected >= DENO_SCAN_MAX_FILES)
-        return false;
-      const full = join9(current, entry.name);
-      if (entry.isDirectory()) {
-        if (DENO_SCAN_SKIP_DIRS.has(entry.name))
-          continue;
-        if (scan(full))
-          return true;
-        continue;
-      }
-      if (!entry.isFile())
-        continue;
-      if (!entry.name.endsWith("_test.ts") && !entry.name.endsWith(".test.ts"))
-        continue;
-      inspected += 1;
-      try {
-        const content = readFileSync8(full, "utf8");
-        if (content.split(/\r?\n/).some((line) => DENO_TEST_LINE.test(line)))
-          return true;
-      } catch {}
-      if (inspected >= DENO_SCAN_MAX_FILES)
-        return false;
-    }
-    return false;
-  }
-  return scan(dir);
-}
-function hasBunProjectMarker(dir) {
-  for (const name2 of ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"]) {
-    if (isFile(join9(dir, name2)))
-      return true;
-  }
-  return false;
-}
-async function detectGate(cwd, configSteps, options = {}) {
-  if (configSteps && configSteps.length > 0) {
-    return { steps: configSteps.map(cloneStep) };
-  }
-  const dir = resolve8(cwd);
-  const steps = [];
-  const notRun = [];
-  const isPhp = isFile(join9(dir, "composer.json"));
-  const denoRoot = findDenoRoot(dir);
-  const isDeno = denoRoot !== null;
-  const isGo = isFile(join9(dir, "go.mod"));
-  const isRust = isFile(join9(dir, "Cargo.toml"));
-  const isTs = findTsconfigRoot(dir) !== null || isFile(join9(dir, "package.json"));
-  const pkg = readPackage(dir);
-  const scripts = pkg?.scripts ?? {};
-  const hasLintScript = typeof scripts.lint === "string" && scripts.lint.trim().length > 0;
-  const winner = isPhp ? "PHP" : isDeno ? "Deno" : isGo ? "Go" : isRust ? "Rust" : null;
-  for (const [language, marker, present] of [
-    ["Go", "go.mod", isGo],
-    ["Rust", "Cargo.toml", isRust]
-  ]) {
-    if (present && winner !== language) {
-      notRun.push(`no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only \u2014 list the ${language} commands in .supertools.json gate.steps`);
-    }
-  }
-  if (isDeno && winner !== "Deno") {
-    notRun.push(`no Deno typecheck or tests: a Deno config is present, but auto-detection runs the ${winner} checks instead \u2014 list the Deno commands in .supertools.json gate.steps`);
-  }
-  if (winner !== null) {
-    const hasTypecheckScript = typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0;
-    const dropped = [
-      ...hasTypecheckScript || findTsconfigRoot(dir) !== null ? ["typecheck"] : [],
-      ...hasBunProjectMarker(dir) ? ["tests"] : []
-    ];
-    if (dropped.length > 0) {
-      notRun.push(`no TypeScript/package.json ${dropped.join(" or ")}: auto-detection runs the ${winner} checks instead \u2014 list the commands in .supertools.json gate.steps`);
-    }
-  }
-  const vendorPint = isPhp ? findVendorBinary("pint", dir) : null;
-  const vendorPhpstan = isPhp ? findVendorBinary("phpstan", dir) : null;
-  const vendorPhpunit = isPhp ? findVendorBinary("phpunit", dir) : null;
-  if (isFile(join9(dir, "bun.lock"))) {
-    steps.push({
-      name: "lockfile",
-      command: ["bun", "install", "--frozen-lockfile"],
-      cwd: dir,
-      hint: "bun.lock out of sync with package.json \u2014 run bun install and commit bun.lock"
-    });
-  }
-  if (hasLintScript) {
-    steps.push({ name: "lint", command: ["bun", "run", "lint"], cwd: dir });
-  } else if (isDeno && denoRoot) {
-    steps.push({ name: "lint", command: ["deno", "lint", "."], cwd: denoRoot });
-  } else if (isPhp && vendorPint) {
-    steps.push({
-      name: "lint",
-      command: ["php", vendorPint, "--test"],
-      cwd: dir,
-      env: { XDEBUG_MODE: "off" }
-    });
-  }
-  if (isPhp) {
-    if (vendorPhpstan) {
-      steps.push({
-        name: "phpstan",
-        command: ["php", vendorPhpstan, "analyse", "--no-progress"],
-        cwd: dir,
-        env: { XDEBUG_MODE: "off" }
-      });
-    } else {
-      notRun.push("no static analysis: vendor/bin/phpstan not found");
-    }
-  } else if (isDeno && denoRoot) {
-    const entry = denoEntry(denoRoot);
-    if (entry) {
-      steps.push({ name: "typecheck", command: ["deno", "check", entry], cwd: denoRoot });
-    } else {
-      notRun.push("no typecheck: no entry file for deno check (deno.json exports, mod.ts, main.ts, src/main.ts)");
-    }
-  } else if (isGo) {
-    steps.push({ name: "go-build", command: ["go", "build", "./..."], cwd: dir });
-    steps.push({ name: "go-vet", command: ["go", "vet", "./..."], cwd: dir });
-    if (Bun.which("golangci-lint", { PATH: process.env.PATH ?? "" })) {
-      steps.push({ name: "golangci", command: ["golangci-lint", "run", "./..."], cwd: dir });
-    } else {
-      notRun.push("no golangci-lint run: golangci-lint is not on PATH");
-    }
-  } else if (isRust) {
-    steps.push({
-      name: "clippy",
-      command: ["cargo", "clippy", "--all-targets"],
-      cwd: dir,
-      timeoutMs: 300000
-    });
-  } else if (isTs) {
-    if (typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0) {
-      steps.push({ name: "typecheck", command: ["bun", "run", "typecheck"], cwd: dir });
-    } else if (findTsconfigRoot(dir)) {
-      steps.push({ name: "typecheck", command: ["bun", "x", "tsc", "--noEmit"], cwd: dir });
-    }
-  }
-  const consolePath = join9(dir, "bin", "console");
-  if (isFile(consolePath)) {
-    const available = await listConsoleCommands(consolePath, dir);
-    for (const command of [
-      "cache:clear",
-      "lint:container",
-      "lint:yaml",
-      "lint:twig",
-      "lint:xliff"
-    ]) {
-      if (!available.has(command))
-        continue;
-      steps.push({
-        name: `symfony:${command}`,
-        command: ["php", consolePath, command],
-        cwd: dir,
-        env: { XDEBUG_MODE: "off" }
-      });
-    }
-  }
-  let testsAdded = false;
-  if (isPhp) {
-    if (vendorPhpunit) {
-      steps.push({
-        name: "tests",
-        command: ["php", vendorPhpunit, "--no-coverage"],
-        cwd: dir,
-        env: { XDEBUG_MODE: "off" }
-      });
-      testsAdded = true;
-    }
-  } else if (isDeno && denoRoot) {
-    steps.push({ name: "tests", command: ["deno", "test"], cwd: denoRoot });
-    testsAdded = true;
-  } else if (isGo) {
-    const noRace = await raceUnavailableReason(dir, options.probe ?? defaultGateRunner);
-    if (noRace !== null) {
-      notRun.push(`no race run: -race does not work here (${noRace}); the tests step is plain go test`);
-    }
-    const race = noRace === null ? ["-race"] : [];
-    steps.push({ name: "tests", command: ["go", "test", ...race, "./..."], cwd: dir });
-    testsAdded = true;
-  } else if (isRust) {
-    steps.push({ name: "tests", command: ["cargo", "test"], cwd: dir, timeoutMs: 600000 });
-    testsAdded = true;
-  } else if (hasBunProjectMarker(dir)) {
-    const framework = detectFramework(dir);
-    if (framework === "vitest") {
-      steps.push({ name: "tests", command: ["bun", "x", "vitest", "run"], cwd: dir });
-      testsAdded = true;
-    } else if (framework === "jest") {
-      steps.push({ name: "tests", command: ["bun", "x", "jest"], cwd: dir });
-      testsAdded = true;
-    } else {
-      steps.push({ name: "tests", command: ["bun", "test"], cwd: dir });
-      testsAdded = true;
-    }
-  } else if (hasDenoTestFiles(dir)) {
-    steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
-    testsAdded = true;
-  }
-  return {
-    steps,
-    ...testsAdded ? {} : { testsSkipped: NO_TEST_RUNNER_REASON },
-    ...notRun.length > 0 ? { notRun } : {}
-  };
-}
-function tail(text, lines = TAIL_LINES) {
-  const parts2 = text.replace(/\r\n/g, `
-`).split(`
-`);
-  while (parts2.length > 0 && parts2[parts2.length - 1].trim() === "")
-    parts2.pop();
-  return parts2.slice(-lines).join(`
-`);
-}
-function countLines(text) {
-  if (text.length === 0)
-    return 0;
-  const parts2 = text.replace(/\r\n/g, `
-`).split(`
-`);
-  if (parts2[parts2.length - 1] === "")
-    parts2.pop();
-  return parts2.length;
-}
-function sanitizeStepFileName(name2) {
-  const safe = name2.replace(/[^A-Za-z0-9._-]/g, "_");
-  return safe.length > 0 ? safe : "_";
-}
-function assignLogFileNames(steps) {
-  const bases = steps.map((step) => sanitizeStepFileName(step.name));
-  const counts = new Map;
-  for (const base of bases)
-    counts.set(base, (counts.get(base) ?? 0) + 1);
-  const seen = new Map;
-  return steps.map((step, index) => {
-    const base = bases[index];
-    if ((counts.get(base) ?? 0) <= 1)
-      return `${base}.log`;
-    const occurrence = (seen.get(base) ?? 0) + 1;
-    seen.set(base, occurrence);
-    const hash2 = createHash("sha256").update(`${step.name}\x00${occurrence}`).digest("hex").slice(0, 8);
-    return `${base}-${hash2}.log`;
-  });
-}
-function stampStep(step) {
-  return {
-    name: step.name,
-    ok: step.ok,
-    durationMs: step.durationMs,
-    exitCode: step.exitCode,
-    ...step.command !== undefined ? { command: step.command } : {},
-    ...step.timedOut ? { timedOut: true } : {},
-    ...step.detail !== undefined ? { detail: step.detail } : {},
-    ...step.log !== undefined ? { log: step.log } : {}
-  };
-}
-function timeoutNotice(step, timeoutMs, output2) {
-  const reported = /^\s*--- FAIL:|WARNING: DATA RACE/m.test(output2);
-  return [
-    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms; ${reported ? "the output up to then already reports failures" : "no test failure was reported up to then"}.`,
-    'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).'
-  ];
-}
-async function runGate(steps, options) {
-  const gitDir = await findGitDir(options.cwd);
-  if (!gitDir) {
-    return {
-      overall: "red",
-      steps: [],
-      stamp: null,
-      stampPath: null,
-      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
-      error: `Not a git repository: ${options.cwd}`
-    };
-  }
-  let fingerprint;
-  let head;
-  try {
-    fingerprint = await computeTreeFingerprint(options.cwd);
-    head = await readHead(options.cwd);
-  } catch (error62) {
-    return {
-      overall: "red",
-      steps: [],
-      stamp: null,
-      stampPath: null,
-      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
-      error: error62 instanceof Error ? error62.message : String(error62)
-    };
-  }
-  const runner = options.runner ?? defaultGateRunner;
-  const results = [];
-  const logDir = join9(gitDir, GATE_LOG_DIR);
-  try {
-    if (existsSync11(logDir)) {
-      for (const entry of readdirSync3(logDir, { withFileTypes: true })) {
-        if (entry.isFile() && entry.name.endsWith(".log")) {
-          unlinkSync2(join9(logDir, entry.name));
-        }
-      }
-    }
-  } catch {}
-  const logFileNames = assignLogFileNames(steps);
-  for (let index = 0;index < steps.length; index++) {
-    const step = steps[index];
-    const startedAt = Date.now();
-    let exitCode;
-    let output2;
-    let timedOut = false;
-    const timeoutMs = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
-    try {
-      const result = await runner(step.command, {
-        cwd: step.cwd ?? options.cwd,
-        env: { ...process.env, ...step.env ?? {} },
-        timeoutMs
-      });
-      exitCode = result.exitCode;
-      output2 = result.output;
-      timedOut = result.timedOut === true;
-    } catch (error62) {
-      exitCode = null;
-      output2 = error62 instanceof Error ? error62.message : String(error62);
-    }
-    const durationMs = Date.now() - startedAt;
-    const ok = exitCode === 0 && !timedOut;
-    const logFile = join9(logDir, logFileNames[index]);
-    let logError;
-    try {
-      mkdirSync(logDir, { recursive: true });
-      writeFileSync5(logFile, output2, "utf8");
-    } catch (error62) {
-      logError = error62 instanceof Error ? error62.message : String(error62);
-    }
-    const head2 = [
-      ...timedOut ? timeoutNotice(step, timeoutMs, output2) : [],
-      ...step.hint ? [step.hint] : []
-    ];
-    const stepResult = {
-      name: step.name,
-      ok,
-      durationMs,
-      exitCode,
-      command: [...step.command],
-      ...timedOut ? { timedOut } : {},
-      ...logError === undefined ? { log: logFile, logLines: countLines(output2) } : { logError },
-      ...ok ? {} : { detail: [...head2, tail(output2, TAIL_LINES - head2.length)].join(`
-`) }
-    };
-    results.push(stepResult);
-    if (!ok)
-      break;
-  }
-  const failed = results.some((step) => !step.ok);
-  const stoppedAt = results.find((step) => !step.ok)?.name;
-  const notRun = [
-    ...options.notRun ?? [],
-    ...options.testsSkipped !== undefined ? [`no tests: ${options.testsSkipped}`] : [],
-    ...steps.slice(results.length).map((step) => `${step.name}: not reached after ${stoppedAt}`)
-  ];
-  const uncovered = notRun.length > 0 ? { notRun } : {};
-  const overall = failed ? "red" : options.testsSkipped !== undefined ? "incomplete" : "green";
-  const stamp = {
-    version: 1,
-    tool: GATE_TOOL_NAME,
-    toolVersion: options.toolVersion ?? GATE_TOOL_VERSION,
-    fingerprint,
-    head,
-    gatedAt: (options.now ?? (() => new Date))().toISOString(),
-    overall: overall === "green" ? "green" : "red",
-    steps: results.map(stampStep),
-    ...uncovered
-  };
-  const testsSkipped = options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
-  try {
-    writeStamp(gitDir, stamp);
-  } catch (error62) {
-    return {
-      overall,
-      steps: results,
-      stamp: null,
-      stampPath: null,
-      ...testsSkipped,
-      ...uncovered,
-      error: `Could not write stamp: ${error62 instanceof Error ? error62.message : String(error62)}`
-    };
-  }
-  return {
-    overall,
-    steps: results,
-    stamp,
-    stampPath: stampPath(gitDir),
-    ...testsSkipped,
-    ...uncovered
-  };
-}
-var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", RACE_PROBE_TIMEOUT_MS = 300000, DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, DENO_SCAN_MAX_DIRS = 500, DENO_TEST_LINE, defaultGateRunner = async (command, options) => {
-  const proc = Bun.spawn(command, {
-    cwd: options.cwd,
-    env: options.env,
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  let killTimer;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-    killTimer = setTimeout(() => {
-      proc.kill(9);
-    }, 1000);
-  }, options.timeoutMs);
-  try {
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text()
-    ]);
-    const exitCode = await proc.exited;
-    return { exitCode, output: `${stdout}${stderr}`, ...timedOut ? { timedOut } : {} };
-  } finally {
-    clearTimeout(timer);
-    if (killTimer !== undefined)
-      clearTimeout(killTimer);
-  }
-};
-var init_gate = __esm(() => {
-  init_package();
-  init_lint_file();
-  init_run_tests();
-  init_ts_module();
-  GATE_TOOL_VERSION = package_default.version;
-  decoder = new TextDecoder;
-  DENO_SCAN_SKIP_DIRS = new Set([
-    "node_modules",
-    ".git",
-    "dist",
-    "vendor",
-    "target",
-    ".next",
-    "coverage",
-    "build",
-    ".worktrees"
-  ]);
-  DENO_TEST_LINE = /^\s*Deno\.test\(/;
-});
-
-// src/tools/gate-run.ts
-var exports_gate_run = {};
-__export(exports_gate_run, {
-  gateRunTool: () => gateRunTool
-});
-var gateRunTool;
-var init_gate_run = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_config();
-  init_gate();
-  gateRunTool = tool({
-    description: `Run the project's full local quality gate once and record the result in .git/four-gate.json.
-
-Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + go vet + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
-
-Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test -race (plain go test where the race detector does not work, reported as "no race run") / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
-
-A non-empty .supertools.json "gate.steps" replaces auto-detection. A step stopped at its time limit (timeoutMs, default 600000) is marked "timeout", not "fail". "not run" names: no race run, no golangci-lint run, no static analysis (PHP without phpstan), no typecheck (Deno without an entry file), no Go checks, no Rust checks or no package.json typecheck or tests where another language takes precedence, no tests (no test runner detected), and steps not reached after a failure; with configured gate.steps only the last applies. The stamp records the working-tree fingerprint, per-step commands and results, what was not run and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
-    args: {
-      directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
-    },
-    async execute(args2, ctx) {
-      const directory = args2.directory ?? ctx.directory;
-      logDebugEvent("gate_run.start", { directory });
-      try {
-        const loaded = loadSupertoolsConfig(directory);
-        if (!loaded.ok) {
-          return `Error: ${loaded.error}`;
-        }
-        const detection = await detectGate(directory, loaded.config.gate.steps);
-        const result = await runGate(detection.steps, {
-          cwd: directory,
-          testsSkipped: detection.testsSkipped,
-          notRun: detection.notRun
-        });
-        if (result.error)
-          return `Error: ${result.error}`;
-        const width = Math.max(4, ...result.steps.map((step) => step.name.length), ...result.testsSkipped ? ["tests".length] : []);
-        const lines = [];
-        for (const step of result.steps) {
-          const seconds = (step.durationMs / 1000).toFixed(1);
-          const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
-          lines.push(`  ${step.name.padEnd(width)}  ${status}  ${seconds}s`);
-          if (!step.ok && step.detail) {
-            for (const detailLine of step.detail.split(`
-`).slice(-20)) {
-              lines.push(`    ${detailLine}`);
-            }
-          }
-          if (!step.ok && step.log) {
-            lines.push(`    log: ${step.log} (${step.logLines ?? 0} lines)`);
-          }
-          if (!step.ok && step.logError) {
-            lines.push(`    log not written: ${step.logError}`);
-          }
-        }
-        if (result.testsSkipped) {
-          lines.push(`  ${"tests".padEnd(width)}  skipped  (${result.testsSkipped})`);
-        }
-        for (const entry of result.notRun ?? []) {
-          if (entry !== `no tests: ${result.testsSkipped}`)
-            lines.push(`not run: ${entry}`);
-        }
-        lines.push(`overall: ${result.overall}`);
-        if (result.stampPath)
-          lines.push(`stamp: ${result.stampPath}`);
-        if (result.stamp)
-          lines.push(`fingerprint: ${result.stamp.fingerprint.slice(0, 12)}`);
-        logDebugEvent("gate_run.complete", {
-          directory,
-          overall: result.overall,
-          steps: result.steps.length
-        });
-        return lines.join(`
-`);
-      } catch (error62) {
-        const message = error62 instanceof Error ? error62.message : String(error62);
-        logDebugEvent("gate_run.error", { directory, error: message });
-        return `Error: ${message}`;
-      }
-    }
-  });
-});
-
-// src/tools/gate-verify.ts
-var exports_gate_verify = {};
-__export(exports_gate_verify, {
-  gateVerifyTool: () => gateVerifyTool,
-  formatGateVerifyResult: () => formatGateVerifyResult
-});
-function fromOlderGateRun(stamp) {
-  if (stamp.steps.length === 0)
-    return stamp.notRun === undefined;
-  return stamp.steps.some((step) => step.command === undefined);
-}
-function gapMark(stamp) {
-  if (fromOlderGateRun(stamp))
-    return " (coverage unknown)";
-  const count = stamp.notRun?.length ?? 0;
-  if (count === 0)
-    return "";
-  return ` (${count} ${count === 1 ? "check" : "checks"} not run)`;
-}
-function coverage(stamp) {
-  return [
-    ...stamp.steps.map((step) => {
-      const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
-      const command = step.command ? ` (${step.command.join(" ")})` : "";
-      return `  ran: ${step.name} ${status}${command}`;
-    }),
-    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`),
-    ...fromOlderGateRun(stamp) ? ["  not run: unknown, stamp written by an older gate_run"] : []
-  ];
-}
-function formatGateVerifyResult(state, stamp) {
-  const prefix = stamp ? stamp.fingerprint.slice(0, 12) : "";
-  switch (state) {
-    case "fresh-green":
-    case "fresh-red":
-      return [
-        `${state} \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}${stamp ? gapMark(stamp) : ""}`,
-        ...stamp ? coverage(stamp) : []
-      ].join(`
-`);
-    case "stale":
-      return `stale \u2014 working tree changed since ${stamp?.gatedAt} (stamp ${prefix})`;
-    default:
-      return "missing \u2014 no valid .git/four-gate.json stamp";
-  }
-}
-var gateVerifyTool;
-var init_gate_verify = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  init_gate();
-  gateVerifyTool = tool({
-    description: `Verify a gate_run stamp without running the gate.
-
-Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", N counting the "not run:" lines, or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
-    args: {
-      directory: tool.schema.string().optional().describe("Project directory to verify (defaults to the tool context directory). Use to verify a foreign repo.")
-    },
-    async execute(args2, ctx) {
-      const directory = args2.directory ?? ctx.directory;
-      logDebugEvent("gate_verify.start", { directory });
-      const { state, stamp } = await verifyStamp(directory);
-      return formatGateVerifyResult(state, stamp);
-    }
-  });
-});
-
-// src/tools/sonar-search.ts
-var exports_sonar_search = {};
-__export(exports_sonar_search, {
-  sonarSearchTool: () => sonarSearchTool
-});
-import { readFileSync as readFileSync9 } from "fs";
-import { join as join10 } from "path";
-import { homedir } from "os";
-function resolveApiKey() {
-  const fromEnv = process.env.PERPLEXITY_API_KEY;
-  if (fromEnv)
-    return fromEnv;
-  const dataHome = process.env.XDG_DATA_HOME || join10(homedir(), ".local", "share");
-  const authPath = join10(dataHome, "opencode", "auth.json");
-  try {
-    const parsed = JSON.parse(readFileSync9(authPath, "utf-8"));
-    const key = parsed?.perplexity?.key;
-    return typeof key === "string" ? key : "";
-  } catch {
-    return "";
-  }
-}
-var PERPLEXITY_API = "https://api.perplexity.ai/chat/completions", VALID_MODELS, sonarSearchTool;
-var init_sonar_search = __esm(() => {
-  init_dist();
-  init_debug_logger();
-  VALID_MODELS = ["sonar", "sonar-pro"];
-  sonarSearchTool = tool({
-    description: `Web search via Perplexity Sonar using your own account (no Exa rate limits). Returns a concise answer plus citation URLs. Defaults to the fast 'sonar' model; pass model:'sonar-pro' for deeper research.`,
-    args: {
-      query: tool.schema.string().describe("The search query"),
-      model: tool.schema.string().optional().describe("Model: 'sonar' (fast, default) or 'sonar-pro' (deeper)"),
-      max_tokens: tool.schema.number().optional().describe("Max answer tokens (default 1000)")
-    },
-    async execute(args2, _ctx) {
-      const query = args2.query.trim();
-      if (!query) {
-        throw new Error("query is required");
-      }
-      const model = args2.model || "sonar";
-      if (!VALID_MODELS.includes(model)) {
-        throw new Error(`Invalid model: ${model}. Must be one of: ${VALID_MODELS.join(", ")}`);
-      }
-      const apiKey = resolveApiKey();
-      if (!apiKey) {
-        throw new Error("Perplexity API key not found. Set PERPLEXITY_API_KEY or connect Perplexity in opencode.");
-      }
-      logDebugEvent("sonar_search.start", { model, queryLength: query.length });
-      const response = await fetch(PERPLEXITY_API, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: "user", content: query }],
-          max_tokens: args2.max_tokens ?? 1000,
-          temperature: 0.2
-        }),
-        signal: AbortSignal.timeout(30000)
-      });
-      if (!response.ok) {
-        const body2 = await response.text().catch(() => "");
-        throw new Error(`Perplexity API error ${response.status}: ${body2.substring(0, 300)}`);
-      }
-      const data = await response.json();
-      const answer = data.choices?.[0]?.message?.content?.trim() ?? "";
-      const citations = Array.isArray(data.citations) ? data.citations : [];
-      const result = { query, model, answer, citations };
-      logDebugEvent("sonar_search.complete", {
-        model,
-        answerLength: answer.length,
-        citationCount: citations.length
-      });
-      return {
-        title: `Search: ${query.substring(0, 60)}`,
-        output: JSON.stringify(result, null, 2),
-        metadata: result
-      };
-    }
-  });
-});
-
 // src/lib/lsp-abort.ts
 import { AsyncLocalStorage } from "async_hooks";
 async function withAbort(signal, work) {
@@ -23518,7 +20757,7 @@ function currentSignal() {
 function abortable(work, signal, onAbort) {
   if (!signal)
     return work;
-  return new Promise((resolve9, reject) => {
+  return new Promise((resolve3, reject) => {
     const abort2 = () => {
       onAbort?.();
       reject(signal.reason);
@@ -23527,7 +20766,7 @@ function abortable(work, signal, onAbort) {
       abort2();
     else
       signal.addEventListener("abort", abort2, { once: true });
-    work.then(resolve9, reject).finally(() => signal.removeEventListener("abort", abort2));
+    work.then(resolve3, reject).finally(() => signal.removeEventListener("abort", abort2));
   });
 }
 function stoppable(definition) {
@@ -23540,260 +20779,6 @@ var init_lsp_abort = __esm(() => {
   storage = new AsyncLocalStorage;
 });
 
-// src/lib/project-git.ts
-import { existsSync as existsSync12, lstatSync as lstatSync2, readFileSync as readFileSync10, realpathSync, statSync as statSync6 } from "fs";
-import { basename as basename6, delimiter, dirname as dirname5, isAbsolute, join as join11, resolve as resolve9, sep as sep2 } from "path";
-function isWithin(dir, path) {
-  const target = path.split(sep2).filter(Boolean);
-  return dir.split(sep2).filter(Boolean).every((part, index) => target[index] === part);
-}
-function real(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return null;
-  }
-}
-function firstLine(file2) {
-  try {
-    const stat = statSync6(file2);
-    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES)
-      return null;
-    return readFileSync10(file2, "utf8").split(/\r?\n/)[0];
-  } catch {
-    return null;
-  }
-}
-function gitFileTarget(dir) {
-  const dotGit = join11(dir, ".git");
-  try {
-    if (!lstatSync2(dotGit).isFile())
-      return null;
-  } catch {
-    return null;
-  }
-  const match = /^gitdir: (.+)$/.exec(firstLine(dotGit) ?? "");
-  return match ? real(resolve9(dir, match[1])) : null;
-}
-function isOwn(path) {
-  const uid = process.getuid?.();
-  if (uid === undefined)
-    return true;
-  try {
-    return statSync6(path).uid === uid;
-  } catch {
-    return false;
-  }
-}
-function gitTopLevel(dir) {
-  for (let current = dir;; current = dirname5(current)) {
-    const dotGit = join11(current, ".git");
-    if (existsSync12(dotGit)) {
-      const gitDir = gitFileTarget(current) ?? dotGit;
-      const valid = existsSync12(join11(gitDir, "HEAD")) && isOwn(current) && isOwn(dotGit);
-      return valid ? current : null;
-    }
-    if (current === dirname5(current))
-      return null;
-  }
-}
-function linkedCommonDir(dir) {
-  const gitDir = gitFileTarget(dir);
-  if (!gitDir || basename6(dirname5(gitDir)) !== "worktrees")
-    return null;
-  const common = dirname5(dirname5(gitDir));
-  const back = firstLine(join11(gitDir, "gitdir"));
-  const shared = firstLine(join11(gitDir, "commondir"));
-  if (!back || !shared)
-    return null;
-  if (real(resolve9(gitDir, back)) !== real(join11(dir, ".git")))
-    return null;
-  return real(resolve9(gitDir, shared)) === common ? common : null;
-}
-function mainCommonDir(dir) {
-  const dotGit = join11(dir, ".git");
-  try {
-    if (!lstatSync2(dotGit).isDirectory())
-      return null;
-  } catch {
-    return null;
-  }
-  return real(dotGit);
-}
-function isCheckoutOf(commonDir, dir) {
-  const top = gitTopLevel(dir);
-  return top !== null && (linkedCommonDir(top) ?? mainCommonDir(top)) === commonDir;
-}
-function listWorktrees(commonDir, top) {
-  const path = (process.env.PATH ?? "").split(delimiter).filter((entry) => {
-    const location = isAbsolute(entry) ? real(entry) : null;
-    return location !== null && !isWithin(top, location) && !isCheckoutOf(commonDir, location);
-  }).join(delimiter);
-  const git = Bun.which("git", { PATH: path });
-  if (!git)
-    return [];
-  const result = Bun.spawnSync([
-    git,
-    "--no-pager",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-    `--git-dir=${commonDir}`,
-    "worktree",
-    "list",
-    "--porcelain"
-  ], {
-    cwd: dirname5(commonDir),
-    env: {
-      PATH: path,
-      LC_ALL: "C",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_OPTIONAL_LOCKS: "0",
-      GIT_NO_LAZY_FETCH: "1"
-    },
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: GIT_TIMEOUT_MS
-  });
-  if (result.exitCode !== 0)
-    return [];
-  return result.stdout.toString().split(`
-`).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length));
-}
-function verifiedWorktrees(top) {
-  const common = linkedCommonDir(top) ?? mainCommonDir(top);
-  if (!common)
-    return [];
-  return listWorktrees(common, top).flatMap((listed) => {
-    const dir = real(listed);
-    if (!dir)
-      return [];
-    const belongs = linkedCommonDir(dir) === common || mainCommonDir(dir) === common;
-    return belongs ? [dir] : [];
-  });
-}
-var GIT_TIMEOUT_MS = 5000, MAX_POINTER_BYTES = 8192;
-var init_project_git = () => {};
-
-// src/lib/project-boundary.ts
-import { lstatSync as lstatSync3, readFileSync as readFileSync11, realpathSync as realpathSync2 } from "fs";
-import { homedir as homedir2 } from "os";
-import { basename as basename7, dirname as dirname6, isAbsolute as isAbsolute2, join as join12, resolve as resolve10 } from "path";
-function realLocation(path) {
-  try {
-    return realpathSync2(path);
-  } catch (err2) {
-    const code = err2.code;
-    if (code !== "ENOENT" && code !== "ENOTDIR")
-      return null;
-  }
-  const parent = dirname6(path);
-  if (parent === path)
-    return null;
-  const realParent = realLocation(parent);
-  if (realParent === null)
-    return null;
-  const candidate = join12(realParent, basename7(path));
-  try {
-    if (lstatSync3(candidate).isSymbolicLink())
-      return null;
-  } catch {}
-  return candidate;
-}
-function userFolders(project) {
-  const none = { file: "", folders: [] };
-  const home = process.env.HOME || homedir2();
-  const configHome = process.env.XDG_CONFIG_HOME;
-  const file2 = realLocation(join12(configHome && isAbsolute2(configHome) ? configHome : join12(home, ".config"), "four-mcp-supertools", "config.json"));
-  const realHome = realLocation(home);
-  if (file2 === null || project !== realHome && isWithin(project, file2))
-    return none;
-  let listed;
-  try {
-    listed = JSON.parse(readFileSync11(file2, "utf8"))?.lsp?.allowedFolders;
-  } catch {
-    return none;
-  }
-  if (!Array.isArray(listed))
-    return none;
-  const folders = listed.flatMap((entry) => {
-    if (typeof entry !== "string")
-      return [];
-    const path = entry.startsWith("~/") ? join12(home, entry.slice(2)) : entry;
-    const location = isAbsolute2(path) ? realLocation(path) : null;
-    return location === null ? [] : [location];
-  });
-  return { file: file2, folders };
-}
-function holdsHome(dir) {
-  const home = realLocation(process.env.HOME || homedir2());
-  return home !== null && isWithin(dir, home);
-}
-function usableTop(context) {
-  const top = gitTopLevel(context);
-  return top !== null && holdsHome(top) ? null : top;
-}
-function isBelow(dir, path) {
-  const realDir = realLocation(resolve10(dir));
-  const target = realLocation(path);
-  return realDir !== null && target !== null && isWithin(realDir, target);
-}
-function projectFilter(root) {
-  const context = realLocation(resolve10(root));
-  if (context === null)
-    return () => false;
-  let top;
-  let listed;
-  let worktrees;
-  const checkout = () => {
-    if (top === undefined)
-      top = usableTop(context);
-    return top;
-  };
-  const counted = () => {
-    const own2 = checkout();
-    worktrees ??= own2 === null ? [] : verifiedWorktrees(own2).filter((dir) => !holdsHome(dir));
-    return worktrees;
-  };
-  const allowed = () => {
-    if (listed)
-      return listed;
-    const { file: file2, folders } = userFolders(checkout() ?? context);
-    const fromProject = folders.length > 0 && counted().some((dir) => isWithin(dir, file2));
-    listed = fromProject ? [] : folders;
-    return listed;
-  };
-  return (path) => {
-    if (resolve10(path) !== path)
-      return false;
-    const target = realLocation(path);
-    if (target === null)
-      return false;
-    const inside = (dir) => isWithin(dir, target);
-    if (inside(context))
-      return true;
-    const own2 = checkout();
-    if (own2 !== null && inside(own2))
-      return true;
-    return allowed().some(inside) || counted().some(inside);
-  };
-}
-function isInProject(root, path) {
-  return projectFilter(root)(path);
-}
-function resolveInProject(root, input2, base = root) {
-  const path = resolve10(base, input2);
-  return isInProject(root, path) ? path : null;
-}
-function outsideProjectHint(path) {
-  return `Path is outside the project: ${path}`;
-}
-var init_project_boundary = __esm(() => {
-  init_project_git();
-});
-
 // src/lib/lsp-command.ts
 class CommandRunner {
   queue = Promise.resolve();
@@ -23804,7 +20789,7 @@ class CommandRunner {
   }
   async run(send, signal, timeout) {
     let release = () => {};
-    const done = new Promise((resolve11) => release = resolve11);
+    const done = new Promise((resolve3) => release = resolve3);
     const turn = this.queue;
     this.queue = turn.then(() => done);
     let sent;
@@ -23929,6 +20914,7 @@ class LspClient {
   overdue = new Map;
   held = new Map;
   progress = new Set;
+  handshakeFailed = false;
   spawn(serverCommand, opts) {
     if (this.proc) {
       logDebugEvent("lsp.spawn.skip", { reason: "already-spawned" });
@@ -23943,6 +20929,7 @@ class LspClient {
       });
       this.readLoopRunning = false;
       this.shutdownRequested = false;
+      this.handshakeFailed = false;
       logDebugEvent("lsp.spawn.ok", { command: serverCommand[0], pid: this.proc.pid });
       this.serverCapabilities = null;
       this._startInit(opts?.rootUri);
@@ -23965,6 +20952,19 @@ class LspClient {
   async _ensureInitialized() {
     if (this._initPromise)
       await abortable(this._initPromise, currentSignal());
+  }
+  started() {
+    return (this._initPromise ?? Promise.resolve()).then(() => !this.handshakeFailed, () => this.shutdownRequested);
+  }
+  requireCapability(provider, what) {
+    if (this.serverCapabilities && !this.serverCapabilities[provider])
+      throw new Error(`The language server does not support ${what}.`);
+  }
+  offers(provider, flag) {
+    if (!this.serverCapabilities)
+      return true;
+    const value = this.serverCapabilities[provider];
+    return Boolean(value?.[flag]);
   }
   async waitUntilReady() {
     await this._ensureInitialized();
@@ -24026,6 +21026,7 @@ class LspClient {
     } catch (err2) {
       const msg = err2 instanceof Error ? err2.message : String(err2);
       logDebugEvent("lsp.initialize.error", { rootUri, error: msg });
+      this.handshakeFailed = !this.shutdownRequested;
       return {};
     }
   }
@@ -24091,6 +21092,7 @@ class LspClient {
     if (!this.proc)
       return null;
     await this._ensureInitialized();
+    this.requireCapability("hoverProvider", "hover");
     try {
       const result = await this.request("textDocument/hover", { textDocument: { uri }, position: { line, character } }, timeout);
       if (!result)
@@ -24112,6 +21114,7 @@ class LspClient {
     if (!this.proc)
       return [];
     await this._ensureInitialized();
+    this.requireCapability("referencesProvider", "finding references");
     try {
       const result = await this.request("textDocument/references", {
         textDocument: { uri },
@@ -24127,6 +21130,9 @@ class LspClient {
     if (!this.proc)
       return null;
     await this._ensureInitialized();
+    this.requireCapability("renameProvider", "rename");
+    if (!this.offers("renameProvider", "prepareProvider"))
+      return { defaultBehavior: true };
     try {
       const result = await this.request("textDocument/prepareRename", { textDocument: { uri }, position: { line, character } }, timeout);
       if (!result || typeof result !== "object" || Array.isArray(result))
@@ -24153,6 +21159,7 @@ class LspClient {
       throw new Error("LSP server not running");
     }
     await this._ensureInitialized();
+    this.requireCapability("renameProvider", "rename");
     const result = await this.request("textDocument/rename", { textDocument: { uri }, position: { line, character }, newName }, timeout);
     return result ?? null;
   }
@@ -24160,6 +21167,7 @@ class LspClient {
     if (!this.proc)
       return [];
     await this._ensureInitialized();
+    this.requireCapability("codeActionProvider", "code actions");
     try {
       const result = await this.request("textDocument/codeAction", {
         textDocument: { uri },
@@ -24179,6 +21187,8 @@ class LspClient {
     if (!this.proc)
       return null;
     await this._ensureInitialized();
+    if (!this.offers("codeActionProvider", "resolveProvider"))
+      return null;
     try {
       const result = await this.request("codeAction/resolve", action, timeout);
       return normalizeCodeActions([result])[0] ?? null;
@@ -24190,6 +21200,7 @@ class LspClient {
     if (!this.proc)
       throw new Error("LSP server not running");
     await this._ensureInitialized();
+    this.requireCapability("executeCommandProvider", "commands");
     return this.commands.run(() => {
       const id = this.nextId;
       const response = this.request("workspace/executeCommand", { command, arguments: args2 ?? [] }, Math.max(timeout, COMMAND_ANSWER_MS));
@@ -24278,6 +21289,7 @@ class LspClient {
     if (!this.proc)
       return [];
     await this._ensureInitialized();
+    this.requireCapability("documentSymbolProvider", "document symbols");
     try {
       const result = await this.request("textDocument/documentSymbol", { textDocument: { uri } }, timeout);
       return result ?? [];
@@ -24294,8 +21306,8 @@ class LspClient {
       await this.request("shutdown", null, 5000);
     } catch {}
     this.notify("exit", null);
-    const grace = new Promise((resolve11) => {
-      const timer = setTimeout(resolve11, 2000);
+    const grace = new Promise((resolve3) => {
+      const timer = setTimeout(resolve3, 2000);
       timer.unref?.();
     });
     try {
@@ -24324,7 +21336,7 @@ class LspClient {
     if (signal?.aborted)
       return Promise.reject(signal.reason);
     let cancel = () => {};
-    const response = new Promise((resolve11, reject) => {
+    const response = new Promise((resolve3, reject) => {
       if (!this.proc || this.proc.killed) {
         reject(new Error("LSP server not running"));
         return;
@@ -24340,7 +21352,7 @@ class LspClient {
         this.pending.delete(id);
         reject(new Error(`Request timeout: ${method} (id=${id})`));
       }, timeout);
-      this.pending.set(id, { resolve: resolve11, reject, timer });
+      this.pending.set(id, { resolve: resolve3, reject, timer });
       try {
         this.sendMessage(message);
       } catch (err2) {
@@ -24573,8 +21585,8 @@ function probeSucceeds(command, ttlMs = DEFAULT_TTL_MS) {
     return false;
   const key = command.join("\x00");
   const hit = cache2.get(key);
-  const now = Date.now();
-  if (hit && now - hit.at < ttlMs)
+  const now2 = Date.now();
+  if (hit && now2 - hit.at < ttlMs)
     return hit.ok;
   let ok;
   try {
@@ -24587,7 +21599,7 @@ function probeSucceeds(command, ttlMs = DEFAULT_TTL_MS) {
   } catch {
     ok = false;
   }
-  cache2.set(key, { ok, at: now });
+  cache2.set(key, { ok, at: now2 });
   return ok;
 }
 var PROBE_TIMEOUT_MS = 5000, DEFAULT_TTL_MS = 60000, cache2;
@@ -24596,11 +21608,11 @@ var init_binary_probe = __esm(() => {
 });
 
 // src/lib/lsp-roots.ts
-import { existsSync as existsSync13, readFileSync as readFileSync12, realpathSync as realpathSync3, statSync as statSync7 } from "fs";
-import { dirname as dirname7, join as join13, resolve as resolve11 } from "path";
-function isDirectory2(path) {
+import { existsSync as existsSync2, readFileSync as readFileSync3, realpathSync, statSync as statSync3 } from "fs";
+import { dirname, join as join4, resolve as resolve3 } from "path";
+function isDirectory(path) {
   try {
-    return statSync7(path).isDirectory();
+    return statSync3(path).isDirectory();
   } catch {
     return false;
   }
@@ -24608,14 +21620,14 @@ function isDirectory2(path) {
 function nearestMarker(filePath, markers) {
   if (markers.length === 0)
     return null;
-  let dir = dirname7(resolve11(filePath));
+  let dir = dirname(resolve3(filePath));
   let distance = 0;
   for (;; ) {
     for (const marker of markers) {
-      if (existsSync13(join13(dir, marker)))
+      if (existsSync2(join4(dir, marker)))
         return { root: dir, marker, distance };
     }
-    const parent = dirname7(dir);
+    const parent = dirname(dir);
     if (parent === dir)
       return null;
     dir = parent;
@@ -24624,7 +21636,7 @@ function nearestMarker(filePath, markers) {
 }
 function readCargoToml(dir) {
   try {
-    return readFileSync12(join13(dir, "Cargo.toml"), "utf8");
+    return readFileSync3(join4(dir, "Cargo.toml"), "utf8");
   } catch {
     return null;
   }
@@ -24637,11 +21649,11 @@ function packageWorkspacePath(toml) {
   return match ? match[1] : null;
 }
 function nearestCargoDir(filePath) {
-  let dir = dirname7(resolve11(filePath));
+  let dir = dirname(resolve3(filePath));
   for (;; ) {
-    if (existsSync13(join13(dir, "Cargo.toml")))
+    if (existsSync2(join4(dir, "Cargo.toml")))
       return dir;
-    const parent = dirname7(dir);
+    const parent = dirname(dir);
     if (parent === dir)
       return null;
     dir = parent;
@@ -24655,9 +21667,9 @@ function resolveCargoWorkspaceRoot(filePath) {
   if (crateToml) {
     const workspacePath = packageWorkspacePath(crateToml);
     if (workspacePath) {
-      const candidate = resolve11(crateDir, workspacePath);
-      const target = isDirectory2(candidate) ? candidate : dirname7(candidate);
-      if (existsSync13(join13(target, "Cargo.toml")))
+      const candidate = resolve3(crateDir, workspacePath);
+      const target = isDirectory(candidate) ? candidate : dirname(candidate);
+      if (existsSync2(join4(target, "Cargo.toml")))
         return target;
     }
   }
@@ -24667,7 +21679,7 @@ function resolveCargoWorkspaceRoot(filePath) {
     const toml = readCargoToml(dir);
     if (toml && declaresWorkspace(toml))
       outermost = dir;
-    const parent = dirname7(dir);
+    const parent = dirname(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -24682,9 +21694,9 @@ function resolveGoRoot(filePath) {
   return mod?.root ?? null;
 }
 function canonicalRoot(path) {
-  const absolute = resolve11(path);
+  const absolute = resolve3(path);
   try {
-    return realpathSync3(absolute);
+    return realpathSync(absolute);
   } catch {
     return absolute;
   }
@@ -24693,21 +21705,21 @@ function resolveProjectRoot(filePath, target = {}) {
   const strategy = target.rootStrategy ?? "nearest";
   let root;
   if (strategy === "cargo-workspace") {
-    root = resolveCargoWorkspaceRoot(filePath) ?? dirname7(resolve11(filePath));
+    root = resolveCargoWorkspaceRoot(filePath) ?? dirname(resolve3(filePath));
   } else if (strategy === "go-work") {
-    root = resolveGoRoot(filePath) ?? dirname7(resolve11(filePath));
+    root = resolveGoRoot(filePath) ?? dirname(resolve3(filePath));
   } else {
-    root = nearestMarker(filePath, target.rootMarkers ?? [])?.root ?? dirname7(resolve11(filePath));
+    root = nearestMarker(filePath, target.rootMarkers ?? [])?.root ?? dirname(resolve3(filePath));
   }
   return canonicalRoot(root);
 }
 function findConfigRoot(filePath) {
-  const fallback = dirname7(resolve11(filePath));
+  const fallback = dirname(resolve3(filePath));
   let dir = fallback;
   for (;; ) {
-    if (existsSync13(join13(dir, ".supertools.json")))
+    if (existsSync2(join4(dir, ".supertools.json")))
       return dir;
-    const parent = dirname7(dir);
+    const parent = dirname(dir);
     if (parent === dir)
       return fallback;
     dir = parent;
@@ -24807,6 +21819,7 @@ function applyServerOverrides(base, overrides) {
 class LspRegistry {
   baseConfigs;
   clients = new Map;
+  broken = new Set;
   defaultIdleTimeoutMs;
   constructor(configs = DEFAULT_SERVERS, options = {}) {
     this.baseConfigs = configs.map(cloneConfig);
@@ -24821,6 +21834,10 @@ class LspRegistry {
   }
   findConfig(filePath, configRoot) {
     return selectServerConfig(filePath, this.runtimeFor(filePath, configRoot).configs);
+  }
+  whyUnavailable(filePath, configRoot) {
+    const config2 = this.findConfig(filePath, configRoot);
+    return config2 && this.broken.has(poolKey(filePath, config2)) ? "failed to start and is not tried again until a restart" : "is not installed";
   }
   resolveServer(filePath, options = {}) {
     const { configs, idleTimeoutMs } = this.runtimeFor(filePath, options.configRoot);
@@ -24838,7 +21855,9 @@ class LspRegistry {
     }
     const root = resolveProjectRoot(filePath, config2);
     const serverId = config2.id ?? config2.command.join(" ");
-    const key = `${serverId}::${root}`;
+    const key = poolKey(filePath, config2);
+    if (this.broken.has(key))
+      return null;
     const existing = this.clients.get(key);
     if (existing?.client.isRunning) {
       existing.lastUsedAt = Date.now();
@@ -24853,8 +21872,14 @@ class LspRegistry {
     }
     const client = new LspClient;
     client.spawn(config2.command, { rootUri: pathToFileURL(root).href });
-    if (!client.isRunning)
+    if (!client.isRunning) {
+      this.broken.add(key);
       return null;
+    }
+    client.started().then((ok) => {
+      if (!ok)
+        this.broken.add(key);
+    });
     const entry = {
       client,
       serverId,
@@ -24914,6 +21939,7 @@ class LspRegistry {
   async shutdownAll() {
     const entries = Array.from(this.clients.values());
     this.clients.clear();
+    this.broken.clear();
     const promises = entries.map((entry) => {
       this.clearTimer(entry);
       return entry.client.shutdown().catch(() => {});
@@ -24956,7 +21982,7 @@ function getLspRegistry(configs, options) {
   }
   return registryInstance;
 }
-var DEFAULT_IDLE_TIMEOUT_MS = 600000, DEFAULT_SERVERS, registryInstance = null;
+var DEFAULT_IDLE_TIMEOUT_MS = 600000, DEFAULT_SERVERS, poolKey = (filePath, config2) => `${config2.id ?? config2.command.join(" ")}::${resolveProjectRoot(filePath, config2)}`, registryInstance = null;
 var init_lsp_registry = __esm(() => {
   init_lsp_client();
   init_debug_logger();
@@ -25019,25 +22045,3227 @@ var init_lsp_registry = __esm(() => {
   ];
 });
 
+// src/lib/project-git.ts
+import { existsSync as existsSync3, lstatSync, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync as statSync4 } from "fs";
+import { basename as basename2, delimiter, dirname as dirname2, isAbsolute, join as join5, resolve as resolve4, sep } from "path";
+function isWithin(dir, path) {
+  const target = path.split(sep).filter(Boolean);
+  return dir.split(sep).filter(Boolean).every((part, index) => target[index] === part);
+}
+function real(path) {
+  try {
+    return realpathSync2(path);
+  } catch {
+    return null;
+  }
+}
+function firstLine(file2) {
+  try {
+    const stat = statSync4(file2);
+    if (!stat.isFile() || stat.size > MAX_POINTER_BYTES)
+      return null;
+    return readFileSync4(file2, "utf8").split(/\r?\n/)[0];
+  } catch {
+    return null;
+  }
+}
+function gitFileTarget(dir) {
+  const dotGit = join5(dir, ".git");
+  try {
+    if (!lstatSync(dotGit).isFile())
+      return null;
+  } catch {
+    return null;
+  }
+  const match = /^gitdir: (.+)$/.exec(firstLine(dotGit) ?? "");
+  return match ? real(resolve4(dir, match[1])) : null;
+}
+function isOwn(path) {
+  const uid = process.getuid?.();
+  if (uid === undefined)
+    return true;
+  try {
+    return statSync4(path).uid === uid;
+  } catch {
+    return false;
+  }
+}
+function gitTopLevel(dir) {
+  for (let current = dir;; current = dirname2(current)) {
+    const dotGit = join5(current, ".git");
+    if (existsSync3(dotGit)) {
+      const gitDir = gitFileTarget(current) ?? dotGit;
+      const valid = existsSync3(join5(gitDir, "HEAD")) && isOwn(current) && isOwn(dotGit);
+      return valid ? current : null;
+    }
+    if (current === dirname2(current))
+      return null;
+  }
+}
+function linkedCommonDir(dir) {
+  const gitDir = gitFileTarget(dir);
+  if (!gitDir || basename2(dirname2(gitDir)) !== "worktrees")
+    return null;
+  const common = dirname2(dirname2(gitDir));
+  const back = firstLine(join5(gitDir, "gitdir"));
+  const shared = firstLine(join5(gitDir, "commondir"));
+  if (!back || !shared)
+    return null;
+  if (real(resolve4(gitDir, back)) !== real(join5(dir, ".git")))
+    return null;
+  return real(resolve4(gitDir, shared)) === common ? common : null;
+}
+function mainCommonDir(dir) {
+  const dotGit = join5(dir, ".git");
+  try {
+    if (!lstatSync(dotGit).isDirectory())
+      return null;
+  } catch {
+    return null;
+  }
+  return real(dotGit);
+}
+function isCheckoutOf(commonDir, dir) {
+  const top = gitTopLevel(dir);
+  return top !== null && (linkedCommonDir(top) ?? mainCommonDir(top)) === commonDir;
+}
+function listWorktrees(commonDir, top) {
+  const path = (process.env.PATH ?? "").split(delimiter).filter((entry) => {
+    const location = isAbsolute(entry) ? real(entry) : null;
+    return location !== null && !isWithin(top, location) && !isCheckoutOf(commonDir, location);
+  }).join(delimiter);
+  const git = Bun.which("git", { PATH: path });
+  if (!git)
+    return [];
+  const result = Bun.spawnSync([
+    git,
+    "--no-pager",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    `--git-dir=${commonDir}`,
+    "worktree",
+    "list",
+    "--porcelain"
+  ], {
+    cwd: dirname2(commonDir),
+    env: {
+      PATH: path,
+      LC_ALL: "C",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_NO_LAZY_FETCH: "1"
+    },
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: GIT_TIMEOUT_MS
+  });
+  if (result.exitCode !== 0)
+    return [];
+  return result.stdout.toString().split(`
+`).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length));
+}
+function verifiedWorktrees(top) {
+  const common = linkedCommonDir(top) ?? mainCommonDir(top);
+  if (!common)
+    return [];
+  return listWorktrees(common, top).flatMap((listed) => {
+    const dir = real(listed);
+    if (!dir)
+      return [];
+    const belongs = linkedCommonDir(dir) === common || mainCommonDir(dir) === common;
+    return belongs ? [dir] : [];
+  });
+}
+var GIT_TIMEOUT_MS = 5000, MAX_POINTER_BYTES = 8192;
+var init_project_git = () => {};
+
+// src/lib/project-boundary.ts
+import { lstatSync as lstatSync2, readFileSync as readFileSync5, realpathSync as realpathSync3 } from "fs";
+import { homedir } from "os";
+import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute2, join as join6, resolve as resolve5 } from "path";
+function realLocation(path) {
+  try {
+    return realpathSync3(path);
+  } catch (err2) {
+    const code = err2.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR")
+      return null;
+  }
+  const parent = dirname3(path);
+  if (parent === path)
+    return null;
+  const realParent = realLocation(parent);
+  if (realParent === null)
+    return null;
+  const candidate = join6(realParent, basename3(path));
+  try {
+    if (lstatSync2(candidate).isSymbolicLink())
+      return null;
+  } catch {}
+  return candidate;
+}
+function userFolders(project) {
+  const none = { file: "", folders: [] };
+  const home = process.env.HOME || homedir();
+  const configHome = process.env.XDG_CONFIG_HOME;
+  const file2 = realLocation(join6(configHome && isAbsolute2(configHome) ? configHome : join6(home, ".config"), "four-mcp-supertools", "config.json"));
+  const realHome = realLocation(home);
+  if (file2 === null || project !== realHome && isWithin(project, file2))
+    return none;
+  let listed;
+  try {
+    listed = JSON.parse(readFileSync5(file2, "utf8"))?.lsp?.allowedFolders;
+  } catch {
+    return none;
+  }
+  if (!Array.isArray(listed))
+    return none;
+  const folders = listed.flatMap((entry) => {
+    if (typeof entry !== "string")
+      return [];
+    const path = entry.startsWith("~/") ? join6(home, entry.slice(2)) : entry;
+    const location = isAbsolute2(path) ? realLocation(path) : null;
+    return location === null ? [] : [location];
+  });
+  return { file: file2, folders };
+}
+function holdsHome(dir) {
+  const home = realLocation(process.env.HOME || homedir());
+  return home !== null && isWithin(dir, home);
+}
+function usableTop(context) {
+  const top = gitTopLevel(context);
+  return top !== null && holdsHome(top) ? null : top;
+}
+function isBelow(dir, path) {
+  const realDir = realLocation(resolve5(dir));
+  const target = realLocation(path);
+  return realDir !== null && target !== null && isWithin(realDir, target);
+}
+function projectFilter(root) {
+  const context = realLocation(resolve5(root));
+  if (context === null)
+    return () => false;
+  let top;
+  let listed;
+  let worktrees;
+  const checkout = () => {
+    if (top === undefined)
+      top = usableTop(context);
+    return top;
+  };
+  const counted = () => {
+    const own2 = checkout();
+    worktrees ??= own2 === null ? [] : verifiedWorktrees(own2).filter((dir) => !holdsHome(dir));
+    return worktrees;
+  };
+  const allowed = () => {
+    if (listed)
+      return listed;
+    const { file: file2, folders } = userFolders(checkout() ?? context);
+    const fromProject = folders.length > 0 && counted().some((dir) => isWithin(dir, file2));
+    listed = fromProject ? [] : folders;
+    return listed;
+  };
+  return (path) => {
+    if (resolve5(path) !== path)
+      return false;
+    const target = realLocation(path);
+    if (target === null)
+      return false;
+    const inside = (dir) => isWithin(dir, target);
+    if (inside(context))
+      return true;
+    const own2 = checkout();
+    if (own2 !== null && inside(own2))
+      return true;
+    return allowed().some(inside) || counted().some(inside);
+  };
+}
+function isInProject(root, path) {
+  return projectFilter(root)(path);
+}
+function resolveInProject(root, input2, base = root) {
+  const path = resolve5(base, input2);
+  return isInProject(root, path) ? path : null;
+}
+function outsideProjectHint(path) {
+  return `Path is outside the project: ${path}`;
+}
+var init_project_boundary = __esm(() => {
+  init_project_git();
+});
+
+// src/lib/write-diagnostics.ts
+import { existsSync as existsSync4, readFileSync as readFileSync6 } from "fs";
+import { relative } from "path";
+import { fileURLToPath, pathToFileURL as pathToFileURL2 } from "url";
+function lines(list) {
+  const shown = list.slice(0, MAX_PER_FILE).map((d) => `    ${d.range.start.line + 1}:${d.range.start.character + 1} ${d.message}`);
+  if (list.length > MAX_PER_FILE)
+    shown.push(`    \u2026 ${list.length - MAX_PER_FILE} more`);
+  return shown;
+}
+function renderDiagnostics(collected, root) {
+  const name2 = (uri) => relative(root, fileURLToPath(uri));
+  const out2 = ["", "Diagnostics after the write (errors only):"];
+  for (const file2 of collected.files) {
+    const found = errors3(file2.diagnostics);
+    const count = found.length ? `${found.length} error${found.length > 1 ? "s" : ""}` : "";
+    if (file2.state === "checked")
+      out2.push(`  ${name2(file2.uri)}: ${count || "no errors"}`);
+    else if (file2.state === "pulled")
+      out2.push(`  ${name2(file2.uri)}: ${count || "no errors in the answer, not confirmed"}`);
+    else
+      out2.push(`  ${name2(file2.uri)}: ${[count, UNCHECKED[file2.state]].filter(Boolean).join(", ")}`);
+    out2.push(...lines(found));
+  }
+  if (collected.others.length) {
+    out2.push("Unchanged files with errors:");
+    for (const other of collected.others) {
+      out2.push(`  ${name2(other.uri)}:`, ...lines(other.diagnostics));
+    }
+    if (collected.othersOmitted)
+      out2.push(`  \u2026 ${collected.othersOmitted} more files`);
+  }
+  return out2.join(`
+`);
+}
+function closeRemoved(clients) {
+  for (const client of clients)
+    for (const uri of [...client.openDocuments ?? []])
+      if (gone(uri))
+        client.closeDocument(uri);
+}
+async function addDiagnostics(result, context, registry2) {
+  if (typeof result === "string")
+    return result;
+  try {
+    const payload = JSON.parse(result.output);
+    if (payload.applied !== true || payload.dryRun === true || !payload.files)
+      return result;
+    const paths = payload.files.map((file2) => file2.path);
+    const diagnostics = (await diagnosticsAfterWrite(paths, context, registry2)).trim();
+    if (!diagnostics)
+      return result;
+    return { ...result, output: JSON.stringify({ ...payload, diagnostics }, null, 2) };
+  } catch {
+    return result;
+  }
+}
+async function diagnosticsAfterWrite(paths, context, registry2 = getLspRegistry()) {
+  const root = context?.directory;
+  if (!root || context.abort?.aborted)
+    return "";
+  try {
+    const config2 = loadSupertoolsConfig(root);
+    if (config2.ok && config2.config.modules.exclude.includes("lsp"))
+      return "";
+    const written = [...new Set(paths)];
+    const changed = written.slice(0, MAX_FILES).flatMap((path) => {
+      const inside = resolveInProject(root, path);
+      const server = inside ? registry2.resolveServer(inside, { configRoot: root }) : null;
+      if (!inside || !server)
+        return [];
+      const text = readFileSync6(inside, "utf-8");
+      return [{ uri: pathToFileURL2(inside).href, text, ...server }];
+    });
+    if (!changed.length)
+      return "";
+    closeRemoved(new Set(changed.map((one) => one.client)));
+    const collected = await collectDiagnostics(changed, {
+      signal: context.abort,
+      timeoutMs: WAIT_MS,
+      takePull: true
+    });
+    if (context.abort?.aborted)
+      return "";
+    collected.others = collected.others.filter((other) => !gone(other.uri));
+    const omitted = written.length - MAX_FILES;
+    const rest = omitted > 0 ? `
+  \u2026 ${omitted} more written files not checked` : "";
+    return `
+${renderDiagnostics(collected, root)}${rest}`;
+  } catch {
+    return "";
+  }
+}
+var MAX_PER_FILE = 10, MAX_FILES = 20, WAIT_MS = 2000, UNCHECKED, errors3 = (list) => list.filter((d) => d.severity === 1), gone = (uri) => uri.startsWith("file:") && !existsSync4(fileURLToPath(uri));
+var init_write_diagnostics = __esm(() => {
+  init_lsp_collect();
+  init_lsp_registry();
+  init_project_boundary();
+  init_config();
+  UNCHECKED = {
+    unconfirmed: "unconfirmed, the server may mean the text before",
+    indexing: "diagnostics still pending, the server is indexing",
+    timeout: "diagnostics still pending",
+    unavailable: "server stopped, not checked"
+  };
+});
+
+// src/tools/batch-edit.ts
+var exports_batch_edit = {};
+__export(exports_batch_edit, {
+  batchEditTool: () => batchEditTool
+});
+import { readFileSync as readFileSync7, writeFileSync } from "fs";
+import { relative as relative2 } from "path";
+var batchEditTool;
+var init_batch_edit = __esm(() => {
+  init_dist();
+  init_write_diagnostics();
+  init_debug_logger();
+  batchEditTool = tool({
+    description: `Search and replace across multiple files in a single call. Saves ~80% tokens vs. grep\u2192read\u2192edit\xD7N.
+
+Use this when you need to make the same change across many files. It will:
+1. Find all files matching the glob pattern
+2. Search each file for the regex pattern
+3. Replace matches with the replacement text
+4. Write back only changed files
+
+Returns a summary of files changed and replacements per file.`,
+    args: {
+      search: tool.schema.string().describe("Regex pattern to search for (JavaScript regex syntax)"),
+      replace: tool.schema.string().describe("Replacement text. Use $1, $2, etc. for capture groups."),
+      glob: tool.schema.string().describe('Glob pattern to filter files (e.g., "src/**/*.ts", "**/*.php")'),
+      directory: tool.schema.string().optional().describe("Base directory for the glob search (defaults to the project directory)."),
+      dry_run: tool.schema.boolean().optional().describe("If true, show what would change without writing files.")
+    },
+    async execute(args2, ctx) {
+      const { search, replace, glob: globPattern, directory: baseDir, dry_run } = args2;
+      const directory = baseDir ?? ctx.directory;
+      logDebugEvent("batch_edit.start", { search, glob: globPattern, path: directory, dry_run });
+      try {
+        let regex;
+        try {
+          regex = new RegExp(search, "gm");
+        } catch (e) {
+          return `Error: Invalid regex pattern "${search}": ${e instanceof Error ? e.message : String(e)}`;
+        }
+        let files;
+        try {
+          const globResult = new Bun.Glob(globPattern);
+          files = Array.from(globResult.scanSync({ cwd: directory, absolute: true }));
+        } catch {
+          return `Error: Could not scan files with glob "${globPattern}" in ${directory}`;
+        }
+        if (files.length === 0) {
+          return `No files found matching glob "${globPattern}" in ${directory}`;
+        }
+        const results = [];
+        let totalMatches = 0;
+        let filesChanged = 0;
+        const written = [];
+        for (const file2 of files) {
+          try {
+            const content = readFileSync7(file2, "utf-8");
+            regex.lastIndex = 0;
+            const matchCount = (content.match(regex) || []).length;
+            if (matchCount === 0)
+              continue;
+            totalMatches += matchCount;
+            if (!dry_run) {
+              regex.lastIndex = 0;
+              const newContent = content.replace(regex, replace);
+              if (newContent !== content) {
+                writeFileSync(file2, newContent, "utf-8");
+                filesChanged++;
+                written.push(file2);
+              }
+            } else {
+              filesChanged++;
+            }
+            results.push({
+              file: relative2(directory, file2),
+              matches: matchCount
+            });
+          } catch (err2) {
+            logDebugEvent("batch_edit.file_error", { file: file2, error: String(err2) });
+          }
+        }
+        const prefix = dry_run ? "[DRY RUN] " : "";
+        const lines2 = [
+          `${prefix}Searched ${files.length} file(s) matching "${globPattern}"`,
+          `Pattern: /${search}/gm \u2192 "${replace}"`,
+          `${totalMatches} match(es) across ${filesChanged} file(s):`
+        ];
+        for (const r2 of results) {
+          lines2.push(`  ${r2.file}: ${r2.matches} replacement(s)`);
+        }
+        if (dry_run) {
+          lines2.push(`
+Dry run \u2014 no files were modified. Remove dry_run: true to apply changes.`);
+        }
+        logDebugEvent("batch_edit.complete", {
+          files: files.length,
+          matches: totalMatches,
+          changed: filesChanged,
+          dry_run
+        });
+        return lines2.join(`
+`) + await diagnosticsAfterWrite(written, ctx);
+      } catch (error62) {
+        const msg = error62 instanceof Error ? error62.message : String(error62);
+        logDebugEvent("batch_edit.error", { error: msg });
+        return `Error in batch_edit: ${msg}`;
+      }
+    }
+  });
+});
+
+// src/tools/append-file.ts
+var exports_append_file = {};
+__export(exports_append_file, {
+  appendFileTool: () => appendFileTool
+});
+import { readFile, writeFile } from "fs/promises";
+var appendFileTool;
+var init_append_file = __esm(() => {
+  init_dist();
+  init_write_diagnostics();
+  init_debug_logger();
+  appendFileTool = tool({
+    description: "Append or prepend text to a file. Use for simple file additions (changelogs, blogs, logs) where unified diff matching is unnecessary. Saves ~95% tokens vs. patch_file for append-only operations.",
+    args: {
+      file_path: tool.schema.string().describe("Absolute path to the file"),
+      content: tool.schema.string().describe("Text to insert into the file"),
+      mode: tool.schema.string().optional().describe('"append" (default) or "prepend"'),
+      after_line: tool.schema.number().optional().describe("For prepend mode: insert after this line number (0-based; 0 = before first line, -1 = before last line, -2 = before second-to-last line, etc.). Negative values use Python-style indexing from the end. Ignored in append mode.")
+    },
+    async execute(args2, ctx) {
+      logDebugEvent("append_file.start", { file_path: args2.file_path, mode: args2.mode });
+      try {
+        const content = await readFile(args2.file_path, "utf-8");
+        const mode = args2.mode || "append";
+        let newContent;
+        if (content.length === 0) {
+          newContent = args2.content;
+          if (!newContent.endsWith(`
+`)) {
+            newContent += `
+`;
+          }
+        } else if (mode === "prepend") {
+          const lines2 = content.split(`
+`);
+          const hasTrailingNewline = lines2.length > 1 && lines2[lines2.length - 1] === "";
+          if (hasTrailingNewline) {
+            lines2.pop();
+          }
+          const rawAfterLine = args2.after_line;
+          let insertPos;
+          if (rawAfterLine !== undefined && rawAfterLine < 0) {
+            insertPos = Math.max(0, lines2.length + rawAfterLine);
+          } else {
+            const insertAt = rawAfterLine ?? 0;
+            insertPos = insertAt === 0 ? 0 : insertAt + 1;
+          }
+          const before = lines2.slice(0, insertPos);
+          const after = lines2.slice(insertPos);
+          const result = [...before, args2.content, ...after];
+          if (hasTrailingNewline) {
+            result.push("");
+          }
+          newContent = result.join(`
+`);
+        } else {
+          newContent = content.endsWith(`
+`) ? content + args2.content : content + `
+` + args2.content;
+          if (!newContent.endsWith(`
+`)) {
+            newContent += `
+`;
+          }
+        }
+        await writeFile(args2.file_path, newContent, "utf-8");
+        const lineCount = newContent.split(`
+`).length;
+        logDebugEvent("append_file.done", { file_path: args2.file_path, lines: lineCount });
+        const done = `Appended to ${args2.file_path} (${mode} mode, ${lineCount} lines total)`;
+        return done + await diagnosticsAfterWrite([args2.file_path], ctx);
+      } catch (error62) {
+        const msg = error62 instanceof Error ? error62.message : String(error62);
+        logDebugEvent("append_file.error", { error: msg });
+        return `Error: ${msg}`;
+      }
+    }
+  });
+});
+
+// src/tools/smart-edit.ts
+var exports_smart_edit = {};
+__export(exports_smart_edit, {
+  smartEditTool: () => smartEditTool
+});
+import { readFileSync as readFileSync8, writeFileSync as writeFileSync2, existsSync as existsSync5 } from "fs";
+import { basename as basename4 } from "path";
+function formatDiff(filePath, oldContent, newContent) {
+  const oldLines = oldContent.split(`
+`);
+  const newLines = newContent.split(`
+`);
+  const maxLen = Math.max(oldLines.length, newLines.length);
+  let firstDiff = -1;
+  let lastDiff = -1;
+  for (let i3 = 0;i3 < maxLen; i3++) {
+    const oldLine = i3 < oldLines.length ? oldLines[i3] : undefined;
+    const newLine = i3 < newLines.length ? newLines[i3] : undefined;
+    if (oldLine !== newLine) {
+      if (firstDiff === -1)
+        firstDiff = i3;
+      lastDiff = i3;
+    }
+  }
+  if (firstDiff === -1) {
+    return `\u25CF Update(${filePath})
+  \u23BF  No changes detected
+`;
+  }
+  let added = 0;
+  let removed = 0;
+  const contextLines = 2;
+  const start2 = Math.max(0, firstDiff - contextLines);
+  const end = Math.min(maxLen, lastDiff + 1 + contextLines);
+  const diff = [];
+  let oi = start2;
+  let ni = start2;
+  while (oi < end || ni < end) {
+    const oldLine = oi < oldLines.length ? oldLines[oi] : undefined;
+    const newLine = ni < newLines.length ? newLines[ni] : undefined;
+    if (oi >= end && ni >= end)
+      break;
+    if (oldLine === newLine) {
+      if (oldLine === undefined)
+        break;
+      diff.push({ kind: "context", oldNum: oi + 1, newNum: ni + 1, text: oldLine });
+      oi++;
+      ni++;
+    } else {
+      if (oldLine !== undefined && (oi < firstDiff || oi <= lastDiff)) {
+        const lookahead = 3;
+        let found = false;
+        for (let k = 0;k < lookahead && ni + k < newLines.length; k++) {
+          if (oldLine === newLines[ni + k]) {
+            for (let j = 0;j < k; j++) {
+              diff.push({ kind: "added", newNum: ni + 1, text: newLines[ni] });
+              added++;
+              ni++;
+            }
+            diff.push({ kind: "context", oldNum: oi + 1, newNum: ni + 1, text: oldLine });
+            ni++;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          diff.push({ kind: "removed", oldNum: oi + 1, text: oldLine });
+          removed++;
+        }
+        oi++;
+        continue;
+      }
+      if (newLine !== undefined && (ni < firstDiff || ni <= lastDiff)) {
+        diff.push({ kind: "added", newNum: ni + 1, text: newLine });
+        added++;
+        ni++;
+        continue;
+      }
+      oi++;
+      ni++;
+    }
+  }
+  const header = `\u25CF Update(${filePath})
+  \u23BF  Added ${added} lines, removed ${removed} lines
+`;
+  const body2 = diff.map((d) => {
+    const num = d.kind === "added" ? d.newNum : d.oldNum;
+    const prefix = d.kind === "removed" ? "-" : d.kind === "added" ? "+" : " ";
+    return `      ${String(num).padStart(4)} ${prefix}${d.text}`;
+  }).join(`
+`);
+  return header + body2;
+}
+var smartEditTool;
+var init_smart_edit = __esm(() => {
+  init_dist();
+  init_write_diagnostics();
+  init_debug_logger();
+  smartEditTool = tool({
+    description: `Replace text in a file with whitespace-tolerant fuzzy matching. Tries exact match first, then retries with normalized whitespace per line. Use when native edit fails due to indentation variance.`,
+    args: {
+      file_path: tool.schema.string().describe("Absolute path to the file"),
+      old_string: tool.schema.string().describe("Text to find and replace"),
+      new_string: tool.schema.string().describe("Replacement text"),
+      allow_multiple: tool.schema.boolean().optional().describe("If false (default), error when >1 match found. If true, replace all matches.")
+    },
+    async execute(args2, ctx) {
+      const { file_path, old_string, new_string, allow_multiple } = args2;
+      if (!old_string)
+        throw new Error("old_string must be a non-empty string");
+      logDebugEvent("smart_edit.start", { file_path, old_string: old_string.substring(0, 40) });
+      if (!existsSync5(file_path)) {
+        throw new Error(`File not found: ${file_path}`);
+      }
+      const originalContent = readFileSync8(file_path, "utf-8");
+      const lines2 = originalContent.split(`
+`);
+      const oldLines = old_string.split(`
+`);
+      const normalizeLine = (s2) => s2.replace(/^[ \t]+/, "");
+      const normalizeBlock = (s2) => s2.split(`
+`).map(normalizeLine).join(`
+`);
+      let matchCount = 0;
+      let firstMatchLine = -1;
+      let method;
+      const exactMatches = originalContent.split(old_string).length - 1;
+      if (exactMatches > 0) {
+        if (exactMatches > 1 && !allow_multiple) {
+          logDebugEvent("smart_edit.multiple_exact", { file_path, matchCount: exactMatches });
+          throw new Error(`Found ${exactMatches} exact matches. Set allow_multiple=true to replace all, or narrow your search.`);
+        }
+        const newContent2 = allow_multiple ? originalContent.replaceAll(old_string, new_string) : originalContent.replace(old_string, new_string);
+        writeFileSync2(file_path, newContent2, "utf-8");
+        firstMatchLine = originalContent.substring(0, originalContent.indexOf(old_string)).split(`
+`).length;
+        matchCount = exactMatches;
+        method = "exact";
+      } else {
+        const normalizedOld = normalizeBlock(old_string);
+        const candidateLines = [];
+        for (let i3 = 0;i3 <= lines2.length - oldLines.length; i3++) {
+          const slice = lines2.slice(i3, i3 + oldLines.length);
+          const normalizedSlice = slice.map(normalizeLine).join(`
+`);
+          if (normalizedSlice === normalizedOld) {
+            if (matchCount === 0)
+              firstMatchLine = i3 + 1;
+            matchCount++;
+            candidateLines.push(i3 + 1);
+          }
+        }
+        if (matchCount === 0) {
+          logDebugEvent("smart_edit.not_found", { file_path });
+          throw new Error(`Text not found in ${file_path} (tried exact and whitespace-normalized match)`);
+        }
+        if (matchCount > 1 && !allow_multiple) {
+          logDebugEvent("smart_edit.multiple_matches", { file_path, matchCount });
+          throw new Error(`Found ${matchCount} matches. Set allow_multiple=true to replace all, or narrow your search. Candidates at lines: ${candidateLines.join(", ")}`);
+        }
+        let resultLines = [...lines2];
+        for (let i3 = resultLines.length - oldLines.length;i3 >= 0; i3--) {
+          const slice = resultLines.slice(i3, i3 + oldLines.length);
+          const normalizedSlice = slice.map(normalizeLine).join(`
+`);
+          if (normalizedSlice === normalizedOld) {
+            const newLines = new_string.split(`
+`);
+            resultLines.splice(i3, oldLines.length, ...newLines);
+          }
+        }
+        writeFileSync2(file_path, resultLines.join(`
+`), "utf-8");
+        method = "normalized";
+      }
+      logDebugEvent("smart_edit.complete", { file_path, method, matches: matchCount });
+      const newContent = readFileSync8(file_path, "utf-8");
+      const diffOutput = formatDiff(file_path, originalContent, newContent);
+      return {
+        title: `Updated ${basename4(file_path)}`,
+        output: diffOutput + await diagnosticsAfterWrite([file_path], ctx),
+        metadata: {
+          changed: true,
+          line: firstMatchLine,
+          matches: matchCount,
+          method
+        }
+      };
+    }
+  });
+});
+
+// src/tools/smart-patch.ts
+var exports_smart_patch = {};
+__export(exports_smart_patch, {
+  smartPatchTool: () => smartPatchTool
+});
+import { readFileSync as readFileSync9, writeFileSync as writeFileSync3, existsSync as existsSync6 } from "fs";
+function parseSimpleDiff(patch) {
+  const hunks = [];
+  const lines2 = patch.split(`
+`);
+  let current = null;
+  for (const line of lines2) {
+    if (line.startsWith("@@")) {
+      if (current)
+        hunks.push(current);
+      current = { context: [], additions: [], deletions: [] };
+    } else if (current) {
+      if (line.startsWith(" "))
+        current.context.push(line.substring(1));
+      else if (line.startsWith("+"))
+        current.additions.push(line.substring(1));
+      else if (line.startsWith("-"))
+        current.deletions.push(line.substring(1));
+    }
+  }
+  if (current)
+    hunks.push(current);
+  return hunks;
+}
+var smartPatchTool;
+var init_smart_patch = __esm(() => {
+  init_dist();
+  init_write_diagnostics();
+  init_debug_logger();
+  smartPatchTool = tool({
+    description: `Apply a unified diff patch to a file using context-anchored matching (ignores line numbers). Scans the file for the best match of context lines. Use when native patch fails due to line number drift.`,
+    args: {
+      file_path: tool.schema.string().describe("Absolute path to the file"),
+      patch: tool.schema.string().describe("Unified diff patch to apply"),
+      fuzz: tool.schema.number().optional().describe("Maximum mismatched lines allowed in context match (default: 3)")
+    },
+    async execute(args2, ctx) {
+      const { file_path, patch, fuzz: fuzzRaw } = args2;
+      const fuzz = fuzzRaw ?? 3;
+      logDebugEvent("smart_patch.start", { file_path, patch_length: patch.length, fuzz });
+      if (!existsSync6(file_path)) {
+        throw new Error(`File not found: ${file_path}`);
+      }
+      const content = readFileSync9(file_path, "utf-8");
+      const fileLines = content.split(`
+`);
+      const hunks = parseSimpleDiff(patch);
+      if (hunks.length === 0) {
+        throw new Error("No hunks found in patch");
+      }
+      const reversedHunks = [...hunks].reverse();
+      const offsets = [];
+      for (const hunk of reversedHunks) {
+        if (hunk.context.length === 0 && hunk.deletions.length === 0) {
+          offsets.unshift(fileLines.length);
+          fileLines.push(...hunk.additions);
+          continue;
+        }
+        let bestMatch = -1;
+        let bestMismatches = Infinity;
+        const searchLen = hunk.context.length + hunk.deletions.length;
+        const maxStart = fileLines.length - searchLen;
+        for (let i3 = 0;i3 <= maxStart; i3++) {
+          let mismatches = 0;
+          for (let j = 0;j < hunk.context.length; j++) {
+            if (fileLines[i3 + j] !== hunk.context[j]) {
+              mismatches++;
+              if (mismatches > fuzz)
+                break;
+            }
+          }
+          if (mismatches > fuzz)
+            continue;
+          for (let j = 0;j < hunk.deletions.length; j++) {
+            const idx = i3 + hunk.context.length + j;
+            if (idx < fileLines.length && fileLines[idx] !== hunk.deletions[j]) {
+              mismatches++;
+              if (mismatches > fuzz)
+                break;
+            }
+          }
+          if (mismatches < bestMismatches) {
+            bestMismatches = mismatches;
+            bestMatch = i3;
+            if (mismatches === 0)
+              break;
+          }
+        }
+        if (bestMatch === -1) {
+          throw new Error(`Could not match hunk context (${hunk.context.length} context + ${hunk.deletions.length} deletion lines). ` + `Best mismatch: ${bestMismatches === Infinity ? "none found" : bestMismatches} (fuzz=${fuzz})`);
+        }
+        fileLines.splice(bestMatch + hunk.context.length, hunk.deletions.length, ...hunk.additions);
+        offsets.unshift(bestMatch);
+      }
+      writeFileSync3(file_path, fileLines.join(`
+`), "utf-8");
+      logDebugEvent("smart_patch.complete", { file_path, hunks: hunks.length });
+      return {
+        title: `Patched ${file_path.split("/").pop()}`,
+        output: `Applied ${hunks.length} hunk(s) to ${file_path}` + await diagnosticsAfterWrite([file_path], ctx),
+        metadata: { applied: true, hunks: hunks.length, offsets }
+      };
+    }
+  });
+});
+
+// src/tools/batch-patch.ts
+var exports_batch_patch = {};
+__export(exports_batch_patch, {
+  batchPatchTool: () => batchPatchTool
+});
+import { readFileSync as readFileSync10, writeFileSync as writeFileSync4, existsSync as existsSync7, unlinkSync } from "fs";
+var batchPatchTool;
+var init_batch_patch = __esm(() => {
+  init_dist();
+  init_write_diagnostics();
+  init_debug_logger();
+  init_smart_patch();
+  batchPatchTool = tool({
+    description: `Apply patches to multiple files in one call. Optional atomic mode: snapshot all files, apply all, rollback on any failure.`,
+    args: {
+      patches: tool.schema.string().describe("JSON array of { file_path: string, patch: string } objects"),
+      atomic: tool.schema.boolean().optional().describe("If true, rollback ALL files on any failure (default: false)")
+    },
+    async execute(args2, ctx) {
+      const patches = JSON.parse(args2.patches);
+      if (!Array.isArray(patches)) {
+        throw new Error("patches must be a JSON array");
+      }
+      logDebugEvent("batch_patch.start", { count: patches.length, atomic: args2.atomic ?? false });
+      const applied = [];
+      const failed = [];
+      const snapshots = new Map;
+      if (args2.atomic) {
+        for (const p of patches) {
+          try {
+            if (existsSync7(p.file_path)) {
+              snapshots.set(p.file_path, readFileSync10(p.file_path, "utf-8"));
+            } else {
+              snapshots.set(p.file_path, null);
+            }
+          } catch {
+            snapshots.set(p.file_path, null);
+          }
+        }
+      }
+      for (const p of patches) {
+        try {
+          await smartPatchTool.execute({ file_path: p.file_path, patch: p.patch }, {});
+          applied.push(p.file_path);
+        } catch (e) {
+          const errMsg = e instanceof Error ? e.message : String(e);
+          failed.push({ file: p.file_path, error: errMsg });
+          if (args2.atomic) {
+            logDebugEvent("batch_patch.rollback", { file: p.file_path, error: errMsg });
+            for (const [path, content] of snapshots) {
+              if (content === null) {
+                try {
+                  unlinkSync(path);
+                } catch {}
+              } else {
+                try {
+                  writeFileSync4(path, content, "utf-8");
+                } catch {}
+              }
+            }
+            return {
+              title: "Batch patch rolled back",
+              output: `Rolled back due to failure in ${failed[0]?.file}: ${failed[0]?.error}`,
+              metadata: { applied: [], failed, rolled_back: applied.length > 0 ? applied : [] }
+            };
+          }
+        }
+      }
+      logDebugEvent("batch_patch.complete", { applied: applied.length, failed: failed.length });
+      return {
+        title: applied.length > 0 ? `Patched ${applied.length} file(s)` : "Batch patch",
+        output: `Applied: ${applied.length}, Failed: ${failed.length}
+${[...applied.map((f2) => `  \u2713 ${f2}`), ...failed.map((f2) => `  \u2717 ${f2.file}: ${f2.error}`)].join(`
+`)}` + await diagnosticsAfterWrite(applied, ctx),
+        metadata: { applied, failed }
+      };
+    }
+  });
+});
+
+// src/tools/file-tree.ts
+var exports_file_tree = {};
+__export(exports_file_tree, {
+  fileTreeTool: () => fileTreeTool
+});
+import { readdirSync as readdirSync2, lstatSync as lstatSync3, statSync as statSync5, existsSync as existsSync8 } from "fs";
+import { join as join7, basename as basename5 } from "path";
+function walkDir(dir, depth, maxDepth, filter, includeHidden = false) {
+  if (depth > maxDepth)
+    return [];
+  const results = [];
+  let entries;
+  try {
+    entries = readdirSync2(dir);
+  } catch {
+    return [];
+  }
+  for (const entry of entries.sort()) {
+    if (!includeHidden && entry.startsWith("."))
+      continue;
+    const fullPath = join7(dir, entry);
+    let stat;
+    try {
+      stat = lstatSync3(fullPath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink())
+      continue;
+    if (stat.isDirectory()) {
+      if (SKIP_DIRS.has(entry))
+        continue;
+      const children = walkDir(fullPath, depth + 1, maxDepth, filter, includeHidden);
+      results.push({
+        name: entry + "/",
+        type: "dir",
+        children: children.length > 0 ? children : undefined
+      });
+    } else {
+      if (filter) {
+        const escaped = filter.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+        const regex = new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+        if (!regex.test(entry))
+          continue;
+      }
+      results.push({ name: entry, type: "file", size: stat.size });
+    }
+  }
+  return results;
+}
+var SKIP_DIRS, fileTreeTool;
+var init_file_tree = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  SKIP_DIRS = new Set([".git", "node_modules", "vendor"]);
+  fileTreeTool = tool({
+    description: `List directory contents as a structured tree with file sizes. Skips .git, node_modules, vendor by default. Use instead of bash ls/find for parsed output.`,
+    args: {
+      path: tool.schema.string().describe("Directory path to list"),
+      depth: tool.schema.number().optional().describe("Maximum depth (default: 3)"),
+      filter: tool.schema.string().optional().describe('Glob pattern to filter files (e.g., "*.ts")'),
+      include_hidden: tool.schema.boolean().optional().describe("Include hidden files and directories (default: false)")
+    },
+    async execute(args2, _ctx) {
+      const targetPath = args2.path;
+      const depth = args2.depth ?? 3;
+      logDebugEvent("file_tree.start", { path: targetPath, depth });
+      if (!existsSync8(targetPath)) {
+        throw new Error(`Path not found: ${targetPath}`);
+      }
+      const displayName = basename5(targetPath);
+      if (!statSync5(targetPath).isDirectory()) {
+        const stat = statSync5(targetPath);
+        const singleFile = {
+          name: displayName,
+          type: "file",
+          size: stat.size
+        };
+        return {
+          title: displayName,
+          output: JSON.stringify(singleFile, null, 2),
+          metadata: { tree: [singleFile] }
+        };
+      }
+      const results = walkDir(targetPath, 0, depth, args2.filter, args2.include_hidden);
+      logDebugEvent("file_tree.complete", { path: targetPath, entries: results.length });
+      return {
+        title: displayName,
+        output: JSON.stringify(results, null, 2),
+        metadata: { path: targetPath, count: results.length, tree: results }
+      };
+    }
+  });
+});
+
+// src/lib/go-module.ts
+import { existsSync as existsSync9 } from "fs";
+import { dirname as dirname4, join as join8, relative as relative3, resolve as resolve6 } from "path";
+function findGoModuleRoot(filePath) {
+  let dir = dirname4(resolve6(filePath));
+  for (;; ) {
+    if (existsSync9(join8(dir, "go.mod")))
+      return dir;
+    const parent = dirname4(dir);
+    if (parent === dir)
+      return null;
+    dir = parent;
+  }
+}
+function goPackageTarget(moduleRoot, filePath) {
+  const pkgDir = relative3(moduleRoot, dirname4(resolve6(filePath)));
+  if (pkgDir === "")
+    return ".";
+  if (pkgDir === ".." || pkgDir.startsWith("../"))
+    return pkgDir;
+  return `./${pkgDir}`;
+}
+var init_go_module = () => {};
+
+// src/lib/rust-module.ts
+import { existsSync as existsSync10 } from "fs";
+import { basename as basename6, dirname as dirname5, join as join9, resolve as resolve7 } from "path";
+function findCargoRootFromDir(dir) {
+  let current = resolve7(dir);
+  for (;; ) {
+    if (existsSync10(join9(current, "Cargo.toml")))
+      return current;
+    const parent = dirname5(current);
+    if (parent === current)
+      return null;
+    current = parent;
+  }
+}
+function findCargoRoot(filePath) {
+  return findCargoRootFromDir(dirname5(resolve7(filePath)));
+}
+function parseCargoWorkspaceRoot(metadataJson) {
+  try {
+    const metadata2 = JSON.parse(metadataJson);
+    return typeof metadata2.workspace_root === "string" ? metadata2.workspace_root : null;
+  } catch {
+    return null;
+  }
+}
+function cargoTestArgs(cargoRoot, testFile) {
+  const testsDir = join9(resolve7(cargoRoot), "tests");
+  const absFile = resolve7(testFile);
+  if (dirname5(absFile) === testsDir && absFile.endsWith(".rs")) {
+    return ["--test", basename6(absFile, ".rs")];
+  }
+  return [];
+}
+var CARGO_METADATA_ARGS;
+var init_rust_module = __esm(() => {
+  CARGO_METADATA_ARGS = ["cargo", "metadata", "--format-version", "1", "--no-deps"];
+});
+
+// src/lib/ts-module.ts
+import { existsSync as existsSync11, statSync as statSync6 } from "fs";
+import { dirname as dirname6, join as join10, resolve as resolve8 } from "path";
+function isDirectory2(path) {
+  try {
+    return statSync6(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function findTsconfigRoot(filePath) {
+  const abs = resolve8(filePath);
+  let dir = isDirectory2(abs) ? abs : dirname6(abs);
+  for (;; ) {
+    if (existsSync11(join10(dir, "tsconfig.json")))
+      return dir;
+    const parent = dirname6(dir);
+    if (parent === dir)
+      return null;
+    dir = parent;
+  }
+}
+function findDenoRoot(filePath) {
+  const abs = resolve8(filePath);
+  let dir = isDirectory2(abs) ? abs : dirname6(abs);
+  for (;; ) {
+    if (existsSync11(join10(dir, "deno.json")) || existsSync11(join10(dir, "deno.jsonc")))
+      return dir;
+    const parent = dirname6(dir);
+    if (parent === dir)
+      return null;
+    dir = parent;
+  }
+}
+var init_ts_module = () => {};
+
+// src/tools/run-tests.ts
+var exports_run_tests = {};
+__export(exports_run_tests, {
+  runTestsTool: () => runTestsTool,
+  parseGoTestOutput: () => parseGoTestOutput,
+  parseDenoTestOutput: () => parseDenoTestOutput,
+  parseCargoTestOutput: () => parseCargoTestOutput,
+  detectFramework: () => detectFramework,
+  buildTestCommand: () => buildTestCommand
+});
+import { existsSync as existsSync12, readFileSync as readFileSync11 } from "fs";
+import { resolve as resolve9 } from "path";
+function detectFramework(directory, testFile) {
+  if (testFile?.endsWith(".rs") && findCargoRoot(testFile)) {
+    return "cargo";
+  }
+  if (testFile?.endsWith("_test.go") && findGoModuleRoot(testFile)) {
+    return "go";
+  }
+  if (findDenoRoot(testFile ?? directory)) {
+    return "deno";
+  }
+  if (existsSync12(resolve9(directory, "composer.json"))) {
+    return "phpunit";
+  }
+  if (existsSync12(resolve9(directory, "go.mod"))) {
+    return "go";
+  }
+  if (existsSync12(resolve9(directory, "bunfig.toml")) || existsSync12(resolve9(directory, "bun.lockb"))) {
+    return "bun";
+  }
+  if (existsSync12(resolve9(directory, "package.json"))) {
+    try {
+      const pkg = JSON.parse(readFileSync11(resolve9(directory, "package.json"), "utf-8"));
+      if (pkg.devDependencies?.vitest || pkg.dependencies?.vitest)
+        return "vitest";
+      if (pkg.devDependencies?.jest || pkg.dependencies?.jest)
+        return "jest";
+    } catch {}
+    return "bun";
+  }
+  return "bun";
+}
+function buildTestCommand(framework, testFile, filter, directory) {
+  switch (framework) {
+    case "go": {
+      const target = goPackageTarget(directory ?? findGoModuleRoot(testFile) ?? ".", testFile);
+      const cmd = ["go", "test", "-count=1", target];
+      if (filter)
+        cmd.push("-run", filter);
+      return { cmd, timeout: 300000 };
+    }
+    case "cargo": {
+      const root = directory ?? findCargoRoot(testFile) ?? ".";
+      const cmd = ["cargo", "test", ...cargoTestArgs(root, testFile)];
+      if (filter)
+        cmd.push("--", filter);
+      return { cmd, timeout: 600000 };
+    }
+    case "deno": {
+      const cmd = filter ? ["deno", "test", "--filter", filter, testFile] : ["deno", "test", testFile];
+      return { cmd, timeout: 180000 };
+    }
+    case "bun":
+      if (filter) {
+        return { cmd: ["bun", "test", "--filter", filter, "--reporter", "junit"], timeout: 120000 };
+      }
+      return { cmd: ["bun", "test", testFile, "--reporter", "junit"], timeout: 120000 };
+    case "vitest":
+      if (filter) {
+        return {
+          cmd: ["bun", "x", "vitest", "run", testFile, "-t", filter, "--reporter=verbose"],
+          timeout: 120000
+        };
+      }
+      return {
+        cmd: ["bun", "x", "vitest", "run", testFile, "--reporter=verbose"],
+        timeout: 120000
+      };
+    case "jest":
+      if (filter) {
+        return { cmd: ["bun", "x", "jest", testFile, "-t", filter, "--verbose"], timeout: 120000 };
+      }
+      return { cmd: ["bun", "x", "jest", testFile, "--verbose"], timeout: 120000 };
+    case "phpunit":
+      if (filter) {
+        return {
+          cmd: ["php", "vendor/bin/phpunit", testFile, "--filter", filter, "--no-coverage"],
+          timeout: 120000
+        };
+      }
+      return { cmd: ["php", "vendor/bin/phpunit", testFile, "--no-coverage"], timeout: 120000 };
+    default:
+      return { cmd: ["bun", "test", testFile], timeout: 120000 };
+  }
+}
+function parseGoTestOutput(output2, exitCode) {
+  const lines2 = output2.split(`
+`).filter((l) => l.trim());
+  if (exitCode === 0) {
+    const okLines = lines2.filter((l) => l.startsWith("ok") || l.includes("[no test files]"));
+    return `\u2705 ${okLines.join(`
+`) || "All tests passed"}`;
+  }
+  const relevant = [];
+  let inFailure = false;
+  for (const line of lines2) {
+    if (line.startsWith("--- FAIL") || line.startsWith("FAIL") || line.startsWith("panic:")) {
+      relevant.push(line);
+      inFailure = line.startsWith("--- FAIL") || line.startsWith("panic:");
+    } else if (line.startsWith("# ") || /^\S+\.go:\d+:\d+: /.test(line)) {
+      relevant.push(line);
+    } else if (inFailure && /^\s/.test(line)) {
+      relevant.push(line);
+    } else {
+      inFailure = false;
+    }
+  }
+  if (relevant.length === 0) {
+    return `Test run failed (exit ${exitCode}):
+${lines2.slice(-20).join(`
+`)}`;
+  }
+  return `Test results: FAILED
+
+${relevant.join(`
+`)}`;
+}
+function parseCargoTestOutput(output2, exitCode) {
+  const lines2 = output2.split(`
+`).filter((l) => l.trim());
+  if (exitCode === 0) {
+    const summary = lines2.find((l) => l.includes("test result: ok."));
+    return `\u2705 ${summary ? summary.trim() : "All tests passed"}`;
+  }
+  const relevant = [];
+  let inStdoutBlock = false;
+  for (const raw of lines2) {
+    const line = raw.trim();
+    if (/^test .+ \.\.\. FAILED$/.test(line)) {
+      relevant.push(raw);
+      inStdoutBlock = false;
+      continue;
+    }
+    const blockMatch = line.match(/^---- (.+) stdout ----$/);
+    if (blockMatch) {
+      relevant.push(raw);
+      inStdoutBlock = true;
+      continue;
+    }
+    if (inStdoutBlock) {
+      if (line.startsWith("----") || line.startsWith("failures:") || line.startsWith("test result:")) {
+        inStdoutBlock = false;
+      } else {
+        relevant.push(raw);
+        continue;
+      }
+    }
+    if (line.startsWith("panicked at")) {
+      relevant.push(raw);
+      continue;
+    }
+    if (/^error(\[E\d+\])?:/.test(line) || line.startsWith("error: could not compile")) {
+      relevant.push(raw);
+      continue;
+    }
+    if (line.startsWith("test result: FAILED")) {
+      relevant.push(raw);
+      continue;
+    }
+  }
+  if (relevant.length === 0) {
+    return `Test run failed (exit ${exitCode}):
+${lines2.slice(-20).join(`
+`)}`;
+  }
+  return `Test results: FAILED
+
+${relevant.join(`
+`)}`;
+}
+function parseDenoTestOutput(output2, exitCode) {
+  const lines2 = output2.split(`
+`).filter((l) => l.trim());
+  if (exitCode === 0) {
+    const summary = lines2.find((l) => l.includes("test result: ok."));
+    return `\u2705 ${summary ? summary.trim() : "All tests passed"}`;
+  }
+  const relevant = [];
+  let inErrorBlock = false;
+  for (const raw of lines2) {
+    const line = raw.trim();
+    if (line.startsWith("test result: FAILED")) {
+      relevant.push(raw);
+      inErrorBlock = false;
+      continue;
+    }
+    if (line.includes("... FAILED") || line.startsWith("FAILED")) {
+      relevant.push(raw);
+      inErrorBlock = false;
+      continue;
+    }
+    if (line === "ERRORS" || line === "FAILURES") {
+      relevant.push(raw);
+      inErrorBlock = false;
+      continue;
+    }
+    if (/=>\s+.*:\d+:\d+$/.test(line) || /^error\b/i.test(line) || /^AssertionError/.test(line)) {
+      relevant.push(raw);
+      inErrorBlock = true;
+      continue;
+    }
+    if (inErrorBlock && (/^\s+\S/.test(raw) || /^at\s/.test(line))) {
+      relevant.push(raw);
+      continue;
+    }
+    if (!/^\s/.test(raw))
+      inErrorBlock = false;
+  }
+  if (relevant.length === 0) {
+    return `Test run failed (exit ${exitCode}):
+${lines2.slice(-20).join(`
+`)}`;
+  }
+  return `Test results: FAILED
+
+${relevant.join(`
+`)}`;
+}
+function parseTestOutput(output2) {
+  if (output2.includes("<testsuites")) {
+    const testsMatch = output2.match(/tests="(\d+)"/);
+    const failuresMatch = output2.match(/failures="(\d+)"/);
+    const errorsMatch = output2.match(/errors="(\d+)"/);
+    const timeMatch = output2.match(/time="([\d.]+)"/);
+    const tests = testsMatch ? parseInt(testsMatch[1], 10) : 0;
+    const failures = failuresMatch ? parseInt(failuresMatch[1], 10) : 0;
+    const errors4 = errorsMatch ? parseInt(errorsMatch[1], 10) : 0;
+    const time3 = timeMatch ? timeMatch[1] : "?";
+    const failureBlocks = output2.match(/<failure[^>]*>([\s\S]*?)<\/failure>/g) || [];
+    const failureDetails = [];
+    for (const block of failureBlocks) {
+      const content = block.replace(/<\/?failure[^>]*>/g, "").trim();
+      if (content) {
+        const contentLines = content.split(`
+`).filter((l) => l.trim());
+        failureDetails.push(contentLines.slice(0, 5).join(`
+`));
+      }
+    }
+    if (failures === 0 && errors4 === 0) {
+      return `\u2705 All ${tests} test(s) passed in ${time3}s`;
+    }
+    const resultLines = [
+      `Test results: ${tests} total, ${failures} failed, ${errors4} errors (${time3}s)`
+    ];
+    if (failureDetails.length > 0) {
+      resultLines.push(`
+Failures:`);
+      failureDetails.forEach((detail, i3) => {
+        resultLines.push(`
+  Failure ${i3 + 1}:`);
+        resultLines.push(...detail.split(`
+`).map((l) => `    ${l}`));
+      });
+    }
+    return resultLines.join(`
+`);
+  }
+  if (output2.includes("PHPUnit")) {
+    const outputLines = output2.split(`
+`).filter((l) => l.trim());
+    const summary = outputLines.find((l) => l.includes("Tests:") || l.includes("OK") || l.includes("FAILURES"));
+    const failures = outputLines.filter((l) => l.includes("FAIL") || l.includes("Error:"));
+    if (!failures.length) {
+      const okLine = summary || "All tests passed";
+      return `\u2705 ${okLine.trim()}`;
+    }
+    return [
+      summary?.trim() || "Test results:",
+      "",
+      "Failures:",
+      ...failures.map((f2) => `  ${f2.trim()}`)
+    ].join(`
+`);
+  }
+  const allLines = output2.split(`
+`);
+  const relevant = allLines.slice(-50);
+  const summaryLine = relevant.find((l) => l.includes("pass") || l.includes("fail") || l.includes("tests") || l.includes("OK") || l.includes("FAIL"));
+  if (summaryLine) {
+    return `${summaryLine}
+
+${relevant.slice(-20).join(`
+`)}`;
+  }
+  return relevant.join(`
+`);
+}
+var runTestsTool;
+var init_run_tests = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  init_go_module();
+  init_rust_module();
+  init_ts_module();
+  runTestsTool = tool({
+    description: `Run tests for a specific file and return only failures. Saves ~50% tokens vs. bash\u2192read\u2192parse.
+
+Auto-detects the test framework from project configuration:
+- bun test (Bun projects)
+- phpunit (PHP/composer projects)
+- vitest / jest (package.json detection)
+- go test (go.mod; runs the package of the given _test.go file)
+- cargo test (.rs / tests/*.rs)
+- deno test (deno.json / deno.jsonc)
+
+Returns structured output: pass/fail counts, failure details, execution time.`,
+    args: {
+      test_file: tool.schema.string().describe("Absolute path to the test file to run"),
+      directory: tool.schema.string().optional().describe("Working directory for the test runner (defaults to the project directory). Use to run a foreign repo's test suite."),
+      filter: tool.schema.string().optional().describe('Optional test name pattern to filter (e.g., "should handle errors")'),
+      framework: tool.schema.string().optional().describe('Override auto-detection: "bun", "phpunit", "jest", "vitest", "go", "cargo", "deno", or "auto" (default)')
+    },
+    async execute(args2, ctx) {
+      const { test_file, filter, framework: frameworkArg } = args2;
+      const directory = args2.directory ?? ctx.directory;
+      logDebugEvent("run_tests.start", { test_file, filter, framework: frameworkArg });
+      try {
+        if (!existsSync12(test_file)) {
+          return `Error: Test file not found: ${test_file}`;
+        }
+        const framework = frameworkArg || detectFramework(directory, test_file);
+        let cwd = directory;
+        if (framework === "go") {
+          cwd = findGoModuleRoot(test_file) ?? directory;
+        } else if (framework === "cargo") {
+          const root = findCargoRoot(test_file);
+          if (!root) {
+            return `Error: No Cargo.toml found above ${test_file}`;
+          }
+          cwd = root;
+          if (!Bun.which("cargo")) {
+            return "\u26A0\uFE0F cargo not found. Install the Rust toolchain: https://rustup.rs";
+          }
+        } else if (framework === "deno") {
+          const root = findDenoRoot(test_file);
+          if (!root) {
+            return `Error: No deno.json/deno.jsonc found above ${test_file}`;
+          }
+          cwd = root;
+          if (!Bun.which("deno")) {
+            return "\u26A0\uFE0F deno not found. Install Deno: https://deno.land/#installation";
+          }
+        }
+        const { cmd, timeout } = buildTestCommand(framework, test_file, filter, cwd);
+        logDebugEvent("run_tests.command", { cmd: cmd.join(" "), framework });
+        const proc = Bun.spawn(cmd, {
+          cwd,
+          stdout: "pipe",
+          stderr: "pipe"
+        });
+        let timer;
+        const timeoutPromise = new Promise((_2, reject) => {
+          timer = setTimeout(() => {
+            proc.kill();
+            reject(new Error(`Test execution timed out after ${timeout / 1000}s`));
+          }, timeout);
+        });
+        let output2;
+        try {
+          const result2 = await Promise.race([
+            (async () => {
+              const stdout = await new Response(proc.stdout).text();
+              const stderr = await new Response(proc.stderr).text();
+              return stdout + `
+` + stderr;
+            })(),
+            timeoutPromise
+          ]);
+          output2 = result2;
+        } catch (err2) {
+          if (err2 instanceof Error && err2.message.includes("timed out")) {
+            return `Error: Test execution timed out after ${timeout / 1000}s for ${test_file}`;
+          }
+          throw err2;
+        } finally {
+          clearTimeout(timer);
+        }
+        const exitCode = await proc.exited;
+        const result = framework === "go" ? parseGoTestOutput(output2, exitCode) : framework === "cargo" ? parseCargoTestOutput(output2, exitCode) : framework === "deno" ? parseDenoTestOutput(output2, exitCode) : parseTestOutput(output2);
+        logDebugEvent("run_tests.complete", {
+          test_file,
+          framework,
+          outputLength: output2.length,
+          resultLength: result.length,
+          savings: output2.length > 0 ? Math.round((1 - result.length / output2.length) * 100) : 0
+        });
+        return result;
+      } catch (error62) {
+        const msg = error62 instanceof Error ? error62.message : String(error62);
+        logDebugEvent("run_tests.error", { test_file, error: msg });
+        return `Error running tests for ${test_file}: ${msg}`;
+      }
+    }
+  });
+});
+
+// src/tools/solution-confidence.ts
+var exports_solution_confidence = {};
+__export(exports_solution_confidence, {
+  solutionConfidenceTool: () => solutionConfidenceTool
+});
+function fullSuiteCommand(framework) {
+  switch (framework) {
+    case "phpunit":
+      return ["php", "vendor/bin/phpunit", "--no-coverage"];
+    case "vitest":
+      return ["bun", "x", "vitest", "run"];
+    case "jest":
+      return ["bun", "x", "jest"];
+    case "bun":
+    case "auto":
+    default:
+      return ["bun", "test"];
+  }
+}
+async function runWithTimeout(cmd, cwd, timeoutMs) {
+  const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  const timeout = new Promise((_2, reject) => setTimeout(() => {
+    proc.kill();
+    reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${cmd.join(" ")}`));
+  }, timeoutMs));
+  const collect = async () => {
+    const stdout = await new Response(proc.stdout).text();
+    const stderr = await new Response(proc.stderr).text();
+    const exitCode = await proc.exited;
+    return { exitCode, output: `${stdout}
+${stderr}` };
+  };
+  return Promise.race([collect(), timeout]);
+}
+var solutionConfidenceTool;
+var init_solution_confidence = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  init_run_tests();
+  solutionConfidenceTool = tool({
+    description: `Score how likely a fix actually resolved the problem. Runs the project test suite and inspects uncommitted changes via git directly. Reports errors instead of hiding them.`,
+    args: {
+      description: tool.schema.string().describe("Description of the fix \u2014 used for logging and context"),
+      evidence: tool.schema.string().optional().describe("Optional JSON array of evidence strings (e.g., test file paths, KB entry keys)"),
+      directory: tool.schema.string().optional().describe("Working directory (defaults to the project directory). Use to score a foreign repo.")
+    },
+    async execute(args2, ctx) {
+      const directory = args2.directory ?? ctx.directory;
+      logDebugEvent("solution_confidence.start", { description: args2.description.substring(0, 60) });
+      const errors4 = [];
+      const risks = [];
+      let testsPassed = null;
+      let coverageChecked;
+      try {
+        const framework = detectFramework(directory);
+        const { exitCode } = await runWithTimeout(fullSuiteCommand(framework), directory, 120000);
+        testsPassed = exitCode === 0;
+        if (!testsPassed) {
+          risks.push(`Test suite exited with code ${exitCode}`);
+        }
+      } catch (err2) {
+        errors4.push(`tests: ${err2 instanceof Error ? err2.message : String(err2)}`);
+      }
+      try {
+        const status = await runWithTimeout(["git", "-C", directory, "status", "--porcelain"], directory, 15000);
+        if (status.exitCode !== 0) {
+          throw new Error(`git status exited ${status.exitCode}`);
+        }
+        coverageChecked = true;
+        const changed = status.output.trim().split(`
+`).filter((l) => l.trim());
+        const sourceChanged = changed.filter((l) => {
+          const path = l.slice(3).trim();
+          return path !== "" && !/\.(test|spec)\.[a-z0-9]+$/i.test(path);
+        });
+        if (sourceChanged.length > 0) {
+          const diff = await runWithTimeout(["git", "-C", directory, "diff", "--stat", "HEAD"], directory, 15000);
+          const statLines = diff.output.trim().split(`
+`).filter((l) => l.trim());
+          const lastLine = statLines.pop() ?? "";
+          const fileCountMatch = lastLine.match(/(\d+) files? changed/);
+          const fileCount = fileCountMatch ? parseInt(fileCountMatch[1], 10) : sourceChanged.length;
+          risks.push(`Uncommitted changes in ${sourceChanged.length} source file(s) \u2014 verify tests cover them`);
+          if (fileCount >= 10) {
+            risks.push("High blast radius \u2014 uncommitted changes touch many files");
+          }
+        }
+      } catch (err2) {
+        coverageChecked = null;
+        errors4.push(`coverage: ${err2 instanceof Error ? err2.message : String(err2)}`);
+      }
+      let score = 0;
+      if (testsPassed === true)
+        score += 0.5;
+      if (coverageChecked === true)
+        score += 0.5;
+      let verdict;
+      if (score >= 0.75)
+        verdict = "likely_fixed";
+      else if (score >= 0.45)
+        verdict = "uncertain";
+      else
+        verdict = "band_aid";
+      logDebugEvent("solution_confidence.complete", { score, verdict, errorCount: errors4.length });
+      const result = {
+        confidence: Math.round(score * 100) / 100,
+        verdict,
+        risks,
+        errors: errors4,
+        checks: { tests: testsPassed, coverage: coverageChecked }
+      };
+      return {
+        title: `Confidence: ${result.verdict} (${result.confidence})`,
+        output: JSON.stringify(result, null, 2),
+        metadata: result
+      };
+    }
+  });
+});
+
+// package.json
+var version2 = "0.22.3";
+var init_package = () => {};
+
+// src/tools/lint-file.ts
+var exports_lint_file = {};
+__export(exports_lint_file, {
+  parseTscOutput: () => parseTscOutput,
+  parseDenoLintJson: () => parseDenoLintJson,
+  parseDenoCheckOutput: () => parseDenoCheckOutput,
+  parseClippyJson: () => parseClippyJson,
+  parseCargoWorkspaceRoot: () => parseCargoWorkspaceRoot,
+  lintFileTool: () => lintFileTool,
+  findVendorBinary: () => findVendorBinary,
+  findTsconfigRoot: () => findTsconfigRoot,
+  findTscBinary: () => findTscBinary,
+  findGoModuleRoot: () => findGoModuleRoot,
+  findDenoRoot: () => findDenoRoot,
+  findCargoRoot: () => findCargoRoot,
+  buildLintCommand: () => buildLintCommand
+});
+import { existsSync as existsSync13 } from "fs";
+import { basename as basename7, dirname as dirname7, extname, join as join11, relative as relative4, resolve as resolve10, sep as sep2 } from "path";
+import { fileURLToPath as fileURLToPath2 } from "url";
+var {$ } = globalThis.Bun;
+function detectLinter(filePath) {
+  const ext = extname(filePath).toLowerCase();
+  switch (ext) {
+    case ".ts":
+    case ".tsx":
+    case ".js":
+    case ".jsx":
+    case ".mjs":
+    case ".cjs":
+      return findDenoRoot(filePath) ? "deno" : "eslint";
+    case ".php":
+      return "phpstan";
+    case ".py":
+      return "ruff";
+    case ".go":
+      return "golangci";
+    case ".rs":
+      return "clippy";
+    default:
+      return "eslint";
+  }
+}
+function buildLintCommand(linter, filePath, moduleRoot) {
+  switch (linter) {
+    case "golangci": {
+      const target = goPackageTarget(moduleRoot ?? findGoModuleRoot(filePath) ?? ".", filePath);
+      return {
+        cmd: ["golangci-lint", "run", "--show-stats=false", target],
+        timeout: 120000
+      };
+    }
+    case "eslint":
+      return { cmd: ["bun", "x", "eslint", filePath, "--format", "stylish"], timeout: 30000 };
+    case "phpstan": {
+      const start2 = dirname7(resolve10(moduleRoot ?? process.cwd(), filePath));
+      const vendor = findVendorBinary("phpstan", start2);
+      const binary2 = vendor ? ["php", vendor] : ["phpstan"];
+      return {
+        cmd: [...binary2, "analyse", filePath, "--error-format=raw", "--no-progress"],
+        timeout: 60000
+      };
+    }
+    case "pint": {
+      const start2 = dirname7(resolve10(moduleRoot ?? process.cwd(), filePath));
+      const vendor = findVendorBinary("pint", start2);
+      const binary2 = vendor ? ["php", vendor] : ["php", "vendor/bin/pint"];
+      return {
+        cmd: [...binary2, filePath, "--test", "--format=json"],
+        timeout: 30000
+      };
+    }
+    case "ruff":
+      return { cmd: ["ruff", "check", filePath, "--output-format=concise"], timeout: 30000 };
+    case "clippy":
+      return {
+        cmd: ["cargo", "clippy", "--all-targets", "--message-format=json"],
+        timeout: 180000
+      };
+    case "tsc": {
+      const root = moduleRoot ?? findTsconfigRoot(filePath) ?? ".";
+      return { cmd: ["bun", "x", "tsc", "--noEmit", "-p", root], timeout: 180000 };
+    }
+    case "deno":
+      return { cmd: ["deno", "lint", "--json", filePath], timeout: 30000 };
+    default:
+      return { cmd: ["bun", "x", "eslint", filePath], timeout: 30000 };
+  }
+}
+function findTscBinary(root, deps = { which: (name2) => Bun.which(name2), exists: (path) => existsSync13(path) }) {
+  let dir = resolve10(root);
+  for (;; ) {
+    const bin = join11(dir, "node_modules", ".bin", "tsc");
+    if (deps.exists(bin))
+      return bin;
+    const parent = dirname7(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return deps.which("tsc");
+}
+function findVendorBinary(name2, startDir, deps = { exists: (path) => existsSync13(path) }) {
+  let dir = resolve10(startDir);
+  for (;; ) {
+    const bin = join11(dir, "vendor", "bin", name2);
+    if (deps.exists(bin))
+      return bin;
+    const parent = dirname7(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return null;
+}
+async function runCommand(cmd, cwd, timeout) {
+  try {
+    const result = await $`${cmd}`.cwd(cwd).quiet().nothrow();
+    return {
+      output: result.stdout.toString() + result.stderr.toString(),
+      exitCode: result.exitCode
+    };
+  } catch {
+    const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+    const timeoutPromise = new Promise((_2, reject) => setTimeout(() => reject(new Error("timeout")), timeout));
+    try {
+      const output2 = await Promise.race([new Response(proc.stdout).text(), timeoutPromise]);
+      return { output: output2, exitCode: await proc.exited };
+    } catch {
+      proc.kill();
+      return { output: "", exitCode: null };
+    }
+  }
+}
+function displayPath(absFile) {
+  const rel = relative4(process.cwd(), absFile).split(sep2).join("/");
+  if (rel && !rel.startsWith(".."))
+    return rel;
+  return basename7(absFile);
+}
+function denoUrlToPath(filename) {
+  if (filename.startsWith("file://")) {
+    try {
+      return fileURLToPath2(filename);
+    } catch {
+      return filename;
+    }
+  }
+  return resolve10(filename);
+}
+function stripAnsi(text) {
+  return text.replace(ANSI_PATTERN, "");
+}
+function parseTscOutput(output2, targetFile, tsconfigDir) {
+  const errors4 = [];
+  const warnings = [];
+  const target = resolve10(targetFile);
+  const root = resolve10(tsconfigDir);
+  for (const rawLine of output2.split(`
+`)) {
+    const line = rawLine.trim();
+    if (!line)
+      continue;
+    const match = line.match(/^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.*)$/);
+    if (!match)
+      continue;
+    const [, rawPath, lineNo, col, level, code, message] = match;
+    const absFile = resolve10(root, rawPath);
+    if (absFile !== target)
+      continue;
+    const relPath = relative4(root, absFile).split(sep2).join("/");
+    const formatted = `${relPath}:${lineNo}:${col} ${level}: ${message} [${code}]`;
+    if (level === "error")
+      errors4.push(formatted);
+    else
+      warnings.push(formatted);
+  }
+  return { errors: errors4, warnings, errorCount: errors4.length, warningCount: warnings.length };
+}
+function parseDenoLintJson(output2, targetFile) {
+  const errors4 = [];
+  const warnings = [];
+  const target = resolve10(targetFile);
+  let parsed;
+  try {
+    parsed = JSON.parse(output2);
+  } catch {
+    return { errors: errors4, warnings, errorCount: 0, warningCount: 0 };
+  }
+  const diagnostics = parsed.diagnostics;
+  if (!Array.isArray(diagnostics)) {
+    return { errors: errors4, warnings, errorCount: 0, warningCount: 0 };
+  }
+  for (const raw of diagnostics) {
+    const diagnostic = raw;
+    if (typeof diagnostic.filename !== "string")
+      continue;
+    if (resolve10(denoUrlToPath(diagnostic.filename)) !== target)
+      continue;
+    const line = diagnostic.range?.start?.line ?? 0;
+    const col = (diagnostic.range?.start?.col ?? 0) + 1;
+    const code = diagnostic.code ?? "deno-lint";
+    const message = diagnostic.message ?? "";
+    errors4.push(`${displayPath(target)}:${line}:${col} error: ${message} [${code}]`);
+  }
+  return { errors: errors4, warnings, errorCount: errors4.length, warningCount: warnings.length };
+}
+function parseDenoCheckOutput(output2, targetFile, root = process.cwd()) {
+  const errors4 = [];
+  const warnings = [];
+  const target = resolve10(targetFile);
+  let header = null;
+  for (const rawLine of stripAnsi(output2).split(`
+`)) {
+    const line = rawLine.trim();
+    const headerMatch = line.match(/^(?:error:\s*)?(TS\d+)\s+\[(ERROR|WARNING)\]:\s*(.*)$/);
+    if (headerMatch) {
+      header = {
+        code: headerMatch[1],
+        level: headerMatch[2] === "ERROR" ? "error" : "warning",
+        message: headerMatch[3]
+      };
+      continue;
+    }
+    if (!header)
+      continue;
+    const atMatch = line.match(/^at\s+(.+?):(\d+):(\d+)$/);
+    if (!atMatch)
+      continue;
+    const rawPath = atMatch[1].startsWith("file://") ? denoUrlToPath(atMatch[1]) : atMatch[1];
+    const absFile = resolve10(root, rawPath);
+    if (absFile === target) {
+      const formatted = `${displayPath(target)}:${atMatch[2]}:${atMatch[3]} ${header.level}: ${header.message} [${header.code}]`;
+      if (header.level === "error")
+        errors4.push(formatted);
+      else
+        warnings.push(formatted);
+    }
+    header = null;
+  }
+  return { errors: errors4, warnings, errorCount: errors4.length, warningCount: warnings.length };
+}
+function formatDiagnosticResult(filePath, linter, parsed) {
+  if (parsed.errorCount === 0 && parsed.warningCount === 0) {
+    return `\u2705 No lint errors in ${filePath}`;
+  }
+  const lines2 = [
+    `Lint results for ${filePath} (${linter}):`,
+    `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
+  ];
+  if (parsed.errors.length > 0) {
+    lines2.push(`
+Errors:`);
+    lines2.push(...parsed.errors.map((e) => `  ${e}`));
+  }
+  if (parsed.warnings.length > 0) {
+    lines2.push(`
+Warnings:`);
+    lines2.push(...parsed.warnings.map((w) => `  ${w}`));
+  }
+  return lines2.join(`
+`);
+}
+function parseClippyJson(output2, targetFile, cargoRoot, workspaceRoot) {
+  const errors4 = [];
+  const warnings = [];
+  const target = resolve10(targetFile);
+  const pathRoot = resolve10(workspaceRoot ?? cargoRoot);
+  for (const rawLine of output2.split(`
+`)) {
+    const line = rawLine.trim();
+    if (!line)
+      continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const entry = parsed;
+    if (entry.reason !== "compiler-message" || !entry.message)
+      continue;
+    const level = entry.message.level;
+    if (level !== "error" && level !== "warning")
+      continue;
+    const spans = entry.message.spans ?? [];
+    const span = spans.find((s2) => {
+      if (typeof s2.file_name !== "string")
+        return false;
+      return resolve10(pathRoot, s2.file_name) === target;
+    });
+    if (!span)
+      continue;
+    const absSpan = resolve10(pathRoot, span.file_name);
+    const relPath = relative4(pathRoot, absSpan).split(sep2).join("/");
+    const code = entry.message.code?.code;
+    const formatted = `${relPath}:${span.line_start ?? 0}:${span.column_start ?? 0} ${level}: ${entry.message.message ?? ""}${code ? ` [${code}]` : ""}`;
+    if (level === "error") {
+      errors4.push(formatted);
+    } else {
+      warnings.push(formatted);
+    }
+  }
+  return {
+    errors: errors4,
+    warnings,
+    errorCount: errors4.length,
+    warningCount: warnings.length
+  };
+}
+function parseEslintOutput(output2) {
+  const errors4 = [];
+  const warnings = [];
+  let errorCount = 0;
+  let warningCount = 0;
+  const lines2 = output2.split(`
+`);
+  for (const line of lines2) {
+    if (line.includes("error") && !line.includes("\u2716")) {
+      errors4.push(line.trim());
+      errorCount++;
+    } else if (line.includes("warning")) {
+      warnings.push(line.trim());
+      warningCount++;
+    }
+  }
+  const summaryMatch = output2.match(/(\d+) error\(s\).*?(\d+) warning\(s\)/);
+  if (summaryMatch) {
+    errorCount = Math.max(errorCount, parseInt(summaryMatch[1], 10));
+    warningCount = Math.max(warningCount, parseInt(summaryMatch[2], 10));
+  }
+  return { errors: errors4, warnings, errorCount, warningCount };
+}
+var TS_JS_EXTENSIONS, ANSI_ESCAPE, ANSI_PATTERN, lintFileTool;
+var init_lint_file = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  init_go_module();
+  init_rust_module();
+  init_ts_module();
+  TS_JS_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
+  ANSI_ESCAPE = String.fromCharCode(27);
+  ANSI_PATTERN = new RegExp(`${ANSI_ESCAPE}\\[[0-9;]*m`, "g");
+  lintFileTool = tool({
+    description: `Run a linter on a specific file and return only errors and warnings. Saves ~60% tokens vs. bash\u2192read\u2192parse.
+
+Auto-detects the appropriate linter based on file extension:
+- .ts/.tsx/.js/.jsx/.mjs/.cjs \u2192 Deno lint + deno check in a Deno project, else ESLint (add typecheck: true for tsc --noEmit)
+- .php \u2192 PHPStan (or pint with linter: "pint")
+- .py \u2192 Ruff
+- .go \u2192 golangci-lint (lints the file's package, run from the nearest go.mod)
+- .rs \u2192 cargo clippy --all-targets (crate incl. tests/benches/examples; diagnostics filtered to the exact file, paths normalised against the Cargo workspace root)
+
+Returns structured output: error count, warning count, and formatted error list.`,
+    args: {
+      file_path: tool.schema.string().describe("Absolute path to the file to lint"),
+      directory: tool.schema.string().optional().describe("Working directory for the linter (defaults to the project directory). Use to lint a foreign repo."),
+      linter: tool.schema.string().optional().describe('Override auto-detection: "eslint", "phpstan", "pint", "ruff", "golangci", "clippy", "tsc", "deno", or "auto" (default)'),
+      typecheck: tool.schema.boolean().optional().describe("Run tsc --noEmit for TS/JS files in addition to the linter; ignored for Deno projects")
+    },
+    async execute(args2, ctx) {
+      const { file_path, linter: linterArg, typecheck } = args2;
+      const directory = args2.directory ?? ctx.directory;
+      logDebugEvent("lint_file.start", { file_path, linter: linterArg });
+      try {
+        if (!existsSync13(file_path)) {
+          return `Error: File not found: ${file_path}`;
+        }
+        const linter = linterArg || detectLinter(file_path);
+        const absFile = resolve10(directory, file_path);
+        const isTsJs = TS_JS_EXTENSIONS.has(extname(file_path).toLowerCase());
+        if (linter === "phpstan" || linter === "pint") {
+          const vendor = findVendorBinary(linter, dirname7(absFile));
+          const available = linter === "phpstan" ? Boolean(vendor ?? Bun.which("phpstan")) : Boolean(vendor);
+          if (!available) {
+            return linter === "phpstan" ? "\u26A0\uFE0F phpstan not found. Install it in the project (composer require --dev phpstan/phpstan) so vendor/bin/phpstan exists, or put phpstan on PATH." : "\u26A0\uFE0F pint not found. Install it in the project (composer require --dev laravel/pint) so vendor/bin/pint exists.";
+          }
+        }
+        if (linter === "deno") {
+          const denoRoot = findDenoRoot(absFile);
+          if (!denoRoot) {
+            return `Error: No deno.json/deno.jsonc found above ${file_path}`;
+          }
+          if (!Bun.which("deno")) {
+            return "\u26A0\uFE0F deno not found. Install Deno: https://deno.land/#installation";
+          }
+          const lint = await runCommand(["deno", "lint", "--json", absFile], denoRoot, 30000);
+          const check2 = await runCommand(["deno", "check", absFile], denoRoot, 180000);
+          const lintParsed = parseDenoLintJson(lint.output, absFile);
+          const checkParsed = parseDenoCheckOutput(check2.output, absFile, denoRoot);
+          const merged = {
+            errors: [...lintParsed.errors, ...checkParsed.errors],
+            warnings: [...lintParsed.warnings, ...checkParsed.warnings],
+            errorCount: lintParsed.errorCount + checkParsed.errorCount,
+            warningCount: lintParsed.warningCount + checkParsed.warningCount
+          };
+          if (merged.errorCount === 0 && merged.warningCount === 0) {
+            if (lint.exitCode === 0 && check2.exitCode === 0) {
+              return `\u2705 No lint errors in ${file_path}`;
+            }
+            const tail = `${lint.output}
+${check2.output}`.trim().split(`
+`).slice(-20).join(`
+`);
+            return `Error: deno lint/check failed (exit ${check2.exitCode ?? lint.exitCode}) for ${file_path}:
+${tail}`;
+          }
+          logDebugEvent("lint_file.complete", { file_path, exitCode: check2.exitCode });
+          return formatDiagnosticResult(file_path, "deno", merged);
+        }
+        if (linter === "tsc") {
+          const tsconfigRoot = findTsconfigRoot(absFile);
+          if (!tsconfigRoot) {
+            return "tsc: no tsconfig.json found \u2014 type-check skipped";
+          }
+          if (!findTscBinary(tsconfigRoot)) {
+            return "\u26A0\uFE0F tsc not available (bun x tsc)";
+          }
+          const { cmd: cmd2, timeout: timeout2 } = buildLintCommand("tsc", absFile, tsconfigRoot);
+          const check2 = await runCommand(cmd2, tsconfigRoot, timeout2);
+          const parsed = parseTscOutput(check2.output, absFile, tsconfigRoot);
+          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
+            if (check2.exitCode === 0) {
+              return `\u2705 No lint errors in ${file_path}`;
+            }
+            const tail = check2.output.trim().split(`
+`).slice(-20).join(`
+`);
+            return `Error: tsc failed (exit ${check2.exitCode}) for ${file_path}:
+${tail}`;
+          }
+          logDebugEvent("lint_file.complete", { file_path, exitCode: check2.exitCode });
+          return formatDiagnosticResult(file_path, "tsc", parsed);
+        }
+        let cwd = directory;
+        let cargoRoot = null;
+        let cargoWorkspaceRoot = null;
+        if (linter === "golangci") {
+          const moduleRoot = findGoModuleRoot(resolve10(directory, file_path));
+          if (!moduleRoot) {
+            return `Error: No go.mod found above ${file_path}`;
+          }
+          cwd = moduleRoot;
+        } else if (linter === "clippy") {
+          cargoRoot = findCargoRoot(resolve10(directory, file_path));
+          if (!cargoRoot) {
+            return `Error: No Cargo.toml found above ${file_path}`;
+          }
+          cwd = cargoRoot;
+          if (!Bun.which("cargo")) {
+            return "\u26A0\uFE0F cargo not found. Install the Rust toolchain: https://rustup.rs (and run: rustup component add clippy)";
+          }
+          try {
+            const metadata2 = await $`${CARGO_METADATA_ARGS}`.cwd(cargoRoot).quiet().nothrow();
+            if (metadata2.exitCode === 0) {
+              cargoWorkspaceRoot = parseCargoWorkspaceRoot(metadata2.stdout.toString());
+            }
+          } catch {
+            cargoWorkspaceRoot = null;
+          }
+        }
+        const { cmd, timeout } = buildLintCommand(linter, file_path, cwd);
+        logDebugEvent("lint_file.command", { cmd: cmd.join(" "), linter });
+        let output2;
+        let exitCode;
+        try {
+          const result2 = await $`${cmd}`.cwd(cwd).quiet().nothrow();
+          output2 = result2.stdout.toString() + result2.stderr.toString();
+          exitCode = result2.exitCode;
+        } catch {
+          const proc = Bun.spawn(cmd, {
+            cwd,
+            stdout: "pipe",
+            stderr: "pipe"
+          });
+          const timeoutPromise = new Promise((_2, reject) => setTimeout(() => reject(new Error("timeout")), timeout));
+          const raceResult = await Promise.race([
+            new Response(proc.stdout).text().then((t2) => ({ stdout: t2, stderr: "", exitCode: proc.exitCode })),
+            timeoutPromise
+          ]);
+          output2 = raceResult.stdout;
+          exitCode = raceResult.exitCode;
+        }
+        let result;
+        if (linter === "clippy") {
+          const root = cargoRoot ?? cwd;
+          const parsed = parseClippyJson(output2, resolve10(directory, file_path), root, cargoWorkspaceRoot ?? undefined);
+          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
+            if (exitCode === 0) {
+              result = `\u2705 No lint errors in ${file_path}`;
+            } else {
+              const tail = output2.trim().split(`
+`).slice(-30).join(`
+`);
+              result = `Error: cargo clippy failed (exit ${exitCode}) for ${file_path}:
+${tail}`;
+            }
+          } else {
+            const lines2 = [
+              `Lint results for ${file_path} (clippy):`,
+              `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
+            ];
+            if (parsed.errors.length > 0) {
+              lines2.push(`
+Errors:`);
+              lines2.push(...parsed.errors.map((e) => `  ${e}`));
+            }
+            if (parsed.warnings.length > 0) {
+              lines2.push(`
+Warnings:`);
+              lines2.push(...parsed.warnings.map((w) => `  ${w}`));
+            }
+            result = lines2.join(`
+`);
+          }
+        } else if (linter === "eslint") {
+          const parsed = parseEslintOutput(output2);
+          const notes = [];
+          if (typecheck && isTsJs && !findDenoRoot(absFile)) {
+            const tsconfigRoot = findTsconfigRoot(absFile);
+            if (!tsconfigRoot) {
+              notes.push("tsc: no tsconfig.json found \u2014 type-check skipped");
+            } else {
+              const tsc = buildLintCommand("tsc", absFile, tsconfigRoot);
+              const check2 = await runCommand(tsc.cmd, tsconfigRoot, tsc.timeout);
+              const tscParsed = parseTscOutput(check2.output, absFile, tsconfigRoot);
+              parsed.errors.push(...tscParsed.errors);
+              parsed.warnings.push(...tscParsed.warnings);
+              parsed.errorCount += tscParsed.errorCount;
+              parsed.warningCount += tscParsed.warningCount;
+            }
+          }
+          if (parsed.errorCount === 0 && parsed.warningCount === 0) {
+            result = [`\u2705 No lint errors in ${file_path}`, ...notes].join(`
+`);
+          } else {
+            const lines2 = [
+              `Lint results for ${file_path} (${linter}):`,
+              `  Errors: ${parsed.errorCount}, Warnings: ${parsed.warningCount}`
+            ];
+            if (parsed.errors.length > 0) {
+              lines2.push(`
+Errors:`);
+              lines2.push(...parsed.errors.map((e) => `  ${e}`));
+            }
+            if (parsed.warnings.length > 0) {
+              lines2.push(`
+Warnings:`);
+              lines2.push(...parsed.warnings.map((w) => `  ${w}`));
+            }
+            lines2.push(...notes);
+            result = lines2.join(`
+`);
+          }
+        } else if (linter === "golangci" && exitCode !== 0 && exitCode !== 1) {
+          result = `Error: golangci-lint failed (exit ${exitCode}) for ${file_path}:
+${output2.trim()}`;
+        } else {
+          const lines2 = output2.split(`
+`).filter((l) => l.trim().length > 0);
+          if (exitCode === 0) {
+            result = `\u2705 No lint errors in ${file_path}`;
+          } else {
+            result = [
+              `Lint results for ${file_path} (${linter}):`,
+              ...lines2.map((l) => `  ${l}`)
+            ].join(`
+`);
+          }
+        }
+        logDebugEvent("lint_file.complete", { file_path, exitCode });
+        return result;
+      } catch (error62) {
+        const msg = error62 instanceof Error ? error62.message : String(error62);
+        logDebugEvent("lint_file.error", { file_path, error: msg });
+        return `Error linting ${file_path}: ${msg}`;
+      }
+    }
+  });
+});
+
+// src/lib/gate.ts
+import { createHash } from "crypto";
+import {
+  existsSync as existsSync14,
+  mkdirSync,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync12,
+  statSync as statSync7,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync5
+} from "fs";
+import { join as join12, resolve as resolve11 } from "path";
+async function runGit(cwd, args2) {
+  try {
+    const proc = Bun.spawn(["git", ...args2], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe"
+    });
+    const [out2, err2] = await Promise.all([
+      new Response(proc.stdout).arrayBuffer(),
+      new Response(proc.stderr).text()
+    ]);
+    const exitCode = await proc.exited;
+    return { ok: exitCode === 0, exitCode, stdout: new Uint8Array(out2), stderr: err2 };
+  } catch (error62) {
+    return {
+      ok: false,
+      exitCode: null,
+      stdout: new Uint8Array,
+      stderr: error62 instanceof Error ? error62.message : String(error62)
+    };
+  }
+}
+function gitText(result) {
+  return decoder.decode(result.stdout);
+}
+async function findGitDir(cwd) {
+  if (!existsSync14(cwd))
+    return null;
+  const result = await runGit(cwd, ["rev-parse", "--git-dir"]);
+  if (!result.ok)
+    return null;
+  const raw = gitText(result).trim();
+  if (!raw)
+    return null;
+  return resolve11(cwd, raw);
+}
+async function computeTreeFingerprint(cwd) {
+  const hash2 = createHash("sha256");
+  const headResult = await runGit(cwd, ["rev-parse", "--verify", "HEAD"]);
+  const head = headResult.ok ? gitText(headResult).trim() : null;
+  hash2.update(Buffer.from(`head:${head ?? "none"}
+`, "utf8"));
+  if (head) {
+    const diff = await runGit(cwd, ["diff", "HEAD", "--binary"]);
+    hash2.update(Buffer.from(diff.stdout));
+  } else {
+    const unstaged = await runGit(cwd, ["diff", "--binary"]);
+    hash2.update(Buffer.from(unstaged.stdout));
+    const staged = await runGit(cwd, ["diff", "--cached", "--binary"]);
+    hash2.update(Buffer.from(staged.stdout));
+  }
+  const untracked = await runGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const paths = gitText(untracked).split("\x00").filter((path) => path.length > 0).sort();
+  for (const relPath of paths) {
+    hash2.update(Buffer.from(`${relPath}\x00`, "utf8"));
+    let bytes;
+    try {
+      bytes = readFileSync12(resolve11(cwd, relPath));
+    } catch {
+      bytes = new Uint8Array;
+    }
+    hash2.update(Buffer.from(bytes));
+    hash2.update(Buffer.from("\x00"));
+  }
+  return hash2.digest("hex");
+}
+async function readHead(cwd) {
+  const result = await runGit(cwd, ["rev-parse", "--verify", "HEAD"]);
+  if (!result.ok)
+    return null;
+  const value = gitText(result).trim();
+  return value.length > 0 ? value : null;
+}
+function stampPath(gitDir) {
+  return join12(gitDir, GATE_STAMP_FILE);
+}
+function isStringList(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+function isStampStep(value) {
+  if (typeof value !== "object" || value === null)
+    return false;
+  const { name: name2, ok, command } = value;
+  return typeof name2 === "string" && typeof ok === "boolean" && (command === undefined || isStringList(command));
+}
+function isStamp(value) {
+  if (typeof value !== "object" || value === null)
+    return false;
+  const stamp = value;
+  return stamp.version === 1 && typeof stamp.tool === "string" && typeof stamp.toolVersion === "string" && typeof stamp.fingerprint === "string" && (stamp.head === null || typeof stamp.head === "string") && typeof stamp.gatedAt === "string" && (stamp.overall === "green" || stamp.overall === "red") && Array.isArray(stamp.steps) && stamp.steps.every(isStampStep) && (stamp.notRun === undefined || isStringList(stamp.notRun));
+}
+function readStamp(gitDir) {
+  let raw;
+  try {
+    raw = readFileSync12(stampPath(gitDir), "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return isStamp(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeStamp(gitDir, stamp) {
+  writeFileSync5(stampPath(gitDir), `${JSON.stringify(stamp, null, 2)}
+`, "utf8");
+}
+async function verifyStamp(cwd) {
+  const gitDir = await findGitDir(cwd);
+  if (!gitDir)
+    return { state: "missing", stamp: null };
+  const stamp = readStamp(gitDir);
+  if (!stamp)
+    return { state: "missing", stamp: null };
+  const fingerprint = await computeTreeFingerprint(cwd);
+  if (fingerprint !== stamp.fingerprint)
+    return { state: "stale", stamp };
+  return { state: stamp.overall === "green" ? "fresh-green" : "fresh-red", stamp };
+}
+function isFile(path) {
+  try {
+    return statSync7(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync12(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function readPackage(dir) {
+  return readJson(join12(dir, "package.json"));
+}
+function denoEntry(root) {
+  for (const name2 of ["deno.json", "deno.jsonc"]) {
+    const path = join12(root, name2);
+    if (!isFile(path))
+      continue;
+    const json2 = readJson(path);
+    const exportsField = json2?.exports;
+    if (typeof exportsField === "string" && exportsField.length > 0)
+      return exportsField;
+    if (typeof exportsField === "object" && exportsField !== null) {
+      for (const value of Object.values(exportsField)) {
+        if (typeof value === "string" && value.length > 0)
+          return value;
+      }
+    }
+  }
+  for (const candidate of ["mod.ts", "main.ts", "src/main.ts"]) {
+    if (isFile(join12(root, candidate)))
+      return candidate;
+  }
+  return null;
+}
+async function listConsoleCommands(consolePath, cwd) {
+  const commands = new Set;
+  try {
+    const proc = Bun.spawn(["php", consolePath, "list", "--format=json"], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe"
+    });
+    const [out2] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text()
+    ]);
+    const exitCode = await proc.exited;
+    if (exitCode !== 0)
+      return commands;
+    const parsing = JSON.parse(out2);
+    if (!Array.isArray(parsing.commands))
+      return commands;
+    for (const command of parsing.commands) {
+      if (typeof command.name === "string")
+        commands.add(command.name);
+    }
+  } catch {}
+  return commands;
+}
+function cloneStep(step) {
+  return {
+    name: step.name,
+    command: [...step.command],
+    ...step.cwd !== undefined ? { cwd: step.cwd } : {},
+    ...step.env !== undefined ? { env: { ...step.env } } : {},
+    ...step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {},
+    ...step.hint !== undefined ? { hint: step.hint } : {}
+  };
+}
+async function raceUnavailableReason(cwd, probe) {
+  const options = {
+    cwd,
+    env: { ...process.env },
+    timeoutMs: RACE_PROBE_TIMEOUT_MS
+  };
+  const args2 = ["-run=^$", "unicode/utf8"];
+  try {
+    const race = await probe(["go", "test", "-race", ...args2], options);
+    if (race.exitCode === 0 || race.timedOut)
+      return null;
+    const plain = await probe(["go", "test", ...args2], options);
+    if (plain.exitCode !== 0)
+      return null;
+    const lines2 = race.output.split(`
+`).map((line) => line.trim());
+    return lines2.find((line) => line !== "" && !line.startsWith("#") && !line.startsWith("FAIL")) ?? `the probe exited with code ${race.exitCode}`;
+  } catch {
+    return null;
+  }
+}
+function hasDenoTestFiles(dir) {
+  let inspected = 0;
+  let visitedDirs = 0;
+  function scan(current) {
+    if (visitedDirs >= DENO_SCAN_MAX_DIRS)
+      return false;
+    visitedDirs += 1;
+    let entries;
+    try {
+      entries = readdirSync3(current, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (inspected >= DENO_SCAN_MAX_FILES)
+        return false;
+      const full = join12(current, entry.name);
+      if (entry.isDirectory()) {
+        if (DENO_SCAN_SKIP_DIRS.has(entry.name))
+          continue;
+        if (scan(full))
+          return true;
+        continue;
+      }
+      if (!entry.isFile())
+        continue;
+      if (!entry.name.endsWith("_test.ts") && !entry.name.endsWith(".test.ts"))
+        continue;
+      inspected += 1;
+      try {
+        const content = readFileSync12(full, "utf8");
+        if (content.split(/\r?\n/).some((line) => DENO_TEST_LINE.test(line)))
+          return true;
+      } catch {}
+      if (inspected >= DENO_SCAN_MAX_FILES)
+        return false;
+    }
+    return false;
+  }
+  return scan(dir);
+}
+function hasBunProjectMarker(dir) {
+  for (const name2 of ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"]) {
+    if (isFile(join12(dir, name2)))
+      return true;
+  }
+  return false;
+}
+async function detectGate(cwd, configSteps, options = {}) {
+  if (configSteps && configSteps.length > 0) {
+    return { steps: configSteps.map(cloneStep) };
+  }
+  const dir = resolve11(cwd);
+  const steps = [];
+  const notRun = [];
+  const isPhp = isFile(join12(dir, "composer.json"));
+  const denoRoot = findDenoRoot(dir);
+  const isDeno = denoRoot !== null;
+  const isGo = isFile(join12(dir, "go.mod"));
+  const isRust = isFile(join12(dir, "Cargo.toml"));
+  const isTs = findTsconfigRoot(dir) !== null || isFile(join12(dir, "package.json"));
+  const pkg = readPackage(dir);
+  const scripts = pkg?.scripts ?? {};
+  const hasLintScript = typeof scripts.lint === "string" && scripts.lint.trim().length > 0;
+  const winner = isPhp ? "PHP" : isDeno ? "Deno" : isGo ? "Go" : isRust ? "Rust" : null;
+  for (const [language, marker, present] of [
+    ["Go", "go.mod", isGo],
+    ["Rust", "Cargo.toml", isRust]
+  ]) {
+    if (present && winner !== language) {
+      notRun.push(`no ${language} checks: ${marker} is present, but auto-detection runs the ${winner} checks only \u2014 list the ${language} commands in .supertools.json gate.steps`);
+    }
+  }
+  if (isDeno && winner !== "Deno") {
+    notRun.push(`no Deno typecheck or tests: a Deno config is present, but auto-detection runs the ${winner} checks instead \u2014 list the Deno commands in .supertools.json gate.steps`);
+  }
+  if (winner !== null) {
+    const hasTypecheckScript = typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0;
+    const dropped = [
+      ...hasTypecheckScript || findTsconfigRoot(dir) !== null ? ["typecheck"] : [],
+      ...hasBunProjectMarker(dir) ? ["tests"] : []
+    ];
+    if (dropped.length > 0) {
+      notRun.push(`no TypeScript/package.json ${dropped.join(" or ")}: auto-detection runs the ${winner} checks instead \u2014 list the commands in .supertools.json gate.steps`);
+    }
+  }
+  const vendorPint = isPhp ? findVendorBinary("pint", dir) : null;
+  const vendorPhpstan = isPhp ? findVendorBinary("phpstan", dir) : null;
+  const vendorPhpunit = isPhp ? findVendorBinary("phpunit", dir) : null;
+  if (isFile(join12(dir, "bun.lock"))) {
+    steps.push({
+      name: "lockfile",
+      command: ["bun", "install", "--frozen-lockfile"],
+      cwd: dir,
+      hint: "bun.lock out of sync with package.json \u2014 run bun install and commit bun.lock"
+    });
+  }
+  if (hasLintScript) {
+    steps.push({ name: "lint", command: ["bun", "run", "lint"], cwd: dir });
+  } else if (isDeno && denoRoot) {
+    steps.push({ name: "lint", command: ["deno", "lint", "."], cwd: denoRoot });
+  } else if (isPhp && vendorPint) {
+    steps.push({
+      name: "lint",
+      command: ["php", vendorPint, "--test"],
+      cwd: dir,
+      env: { XDEBUG_MODE: "off" }
+    });
+  }
+  if (isPhp) {
+    if (vendorPhpstan) {
+      steps.push({
+        name: "phpstan",
+        command: ["php", vendorPhpstan, "analyse", "--no-progress"],
+        cwd: dir,
+        env: { XDEBUG_MODE: "off" }
+      });
+    } else {
+      notRun.push("no static analysis: vendor/bin/phpstan not found");
+    }
+  } else if (isDeno && denoRoot) {
+    const entry = denoEntry(denoRoot);
+    if (entry) {
+      steps.push({ name: "typecheck", command: ["deno", "check", entry], cwd: denoRoot });
+    } else {
+      notRun.push("no typecheck: no entry file for deno check (deno.json exports, mod.ts, main.ts, src/main.ts)");
+    }
+  } else if (isGo) {
+    steps.push({ name: "go-build", command: ["go", "build", "./..."], cwd: dir });
+    steps.push({ name: "go-vet", command: ["go", "vet", "./..."], cwd: dir });
+    if (Bun.which("golangci-lint", { PATH: process.env.PATH ?? "" })) {
+      steps.push({ name: "golangci", command: ["golangci-lint", "run", "./..."], cwd: dir });
+    } else {
+      notRun.push("no golangci-lint run: golangci-lint is not on PATH");
+    }
+  } else if (isRust) {
+    steps.push({
+      name: "clippy",
+      command: ["cargo", "clippy", "--all-targets"],
+      cwd: dir,
+      timeoutMs: 300000
+    });
+  } else if (isTs) {
+    if (typeof scripts.typecheck === "string" && scripts.typecheck.trim().length > 0) {
+      steps.push({ name: "typecheck", command: ["bun", "run", "typecheck"], cwd: dir });
+    } else if (findTsconfigRoot(dir)) {
+      steps.push({ name: "typecheck", command: ["bun", "x", "tsc", "--noEmit"], cwd: dir });
+    }
+  }
+  const consolePath = join12(dir, "bin", "console");
+  if (isFile(consolePath)) {
+    const available = await listConsoleCommands(consolePath, dir);
+    for (const command of [
+      "cache:clear",
+      "lint:container",
+      "lint:yaml",
+      "lint:twig",
+      "lint:xliff"
+    ]) {
+      if (!available.has(command))
+        continue;
+      steps.push({
+        name: `symfony:${command}`,
+        command: ["php", consolePath, command],
+        cwd: dir,
+        env: { XDEBUG_MODE: "off" }
+      });
+    }
+  }
+  let testsAdded = false;
+  if (isPhp) {
+    if (vendorPhpunit) {
+      steps.push({
+        name: "tests",
+        command: ["php", vendorPhpunit, "--no-coverage"],
+        cwd: dir,
+        env: { XDEBUG_MODE: "off" }
+      });
+      testsAdded = true;
+    }
+  } else if (isDeno && denoRoot) {
+    steps.push({ name: "tests", command: ["deno", "test"], cwd: denoRoot });
+    testsAdded = true;
+  } else if (isGo) {
+    const noRace = await raceUnavailableReason(dir, options.probe ?? defaultGateRunner);
+    if (noRace !== null) {
+      notRun.push(`no race run: -race does not work here (${noRace}); the tests step is plain go test`);
+    }
+    const race = noRace === null ? ["-race"] : [];
+    steps.push({ name: "tests", command: ["go", "test", ...race, "./..."], cwd: dir });
+    testsAdded = true;
+  } else if (isRust) {
+    steps.push({ name: "tests", command: ["cargo", "test"], cwd: dir, timeoutMs: 600000 });
+    testsAdded = true;
+  } else if (hasBunProjectMarker(dir)) {
+    const framework = detectFramework(dir);
+    if (framework === "vitest") {
+      steps.push({ name: "tests", command: ["bun", "x", "vitest", "run"], cwd: dir });
+      testsAdded = true;
+    } else if (framework === "jest") {
+      steps.push({ name: "tests", command: ["bun", "x", "jest"], cwd: dir });
+      testsAdded = true;
+    } else {
+      steps.push({ name: "tests", command: ["bun", "test"], cwd: dir });
+      testsAdded = true;
+    }
+  } else if (hasDenoTestFiles(dir)) {
+    steps.push({ name: "tests", command: ["deno", "test"], cwd: dir });
+    testsAdded = true;
+  }
+  return {
+    steps,
+    ...testsAdded ? {} : { testsSkipped: NO_TEST_RUNNER_REASON },
+    ...notRun.length > 0 ? { notRun } : {}
+  };
+}
+function signalGroup(pid, signal) {
+  try {
+    process.kill(process.platform === "win32" ? pid : -pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function collect(stream) {
+  const reader = stream.getReader();
+  const decoder2 = new TextDecoder;
+  const read = async () => {
+    let text = "";
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        return text + decoder2.decode();
+      text += decoder2.decode(value, { stream: true });
+    }
+  };
+  return { text: read(), stop: () => void reader.cancel().catch(() => {}) };
+}
+function tail(text, lines2 = TAIL_LINES) {
+  const parts2 = text.replace(/\r\n/g, `
+`).split(`
+`);
+  while (parts2.length > 0 && parts2[parts2.length - 1].trim() === "")
+    parts2.pop();
+  return parts2.slice(-lines2).join(`
+`);
+}
+function countLines(text) {
+  if (text.length === 0)
+    return 0;
+  const parts2 = text.replace(/\r\n/g, `
+`).split(`
+`);
+  if (parts2[parts2.length - 1] === "")
+    parts2.pop();
+  return parts2.length;
+}
+function sanitizeStepFileName(name2) {
+  const safe = name2.replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.length > 0 ? safe : "_";
+}
+function assignLogFileNames(steps) {
+  const bases = steps.map((step) => sanitizeStepFileName(step.name));
+  const counts = new Map;
+  for (const base of bases)
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  const seen = new Map;
+  return steps.map((step, index) => {
+    const base = bases[index];
+    if ((counts.get(base) ?? 0) <= 1)
+      return `${base}.log`;
+    const occurrence = (seen.get(base) ?? 0) + 1;
+    seen.set(base, occurrence);
+    const hash2 = createHash("sha256").update(`${step.name}\x00${occurrence}`).digest("hex").slice(0, 8);
+    return `${base}-${hash2}.log`;
+  });
+}
+function stampStep(step) {
+  return {
+    name: step.name,
+    ok: step.ok,
+    durationMs: step.durationMs,
+    exitCode: step.exitCode,
+    ...step.command !== undefined ? { command: step.command } : {},
+    ...step.timedOut ? { timedOut: true } : {},
+    ...step.detail !== undefined ? { detail: step.detail } : {},
+    ...step.log !== undefined ? { log: step.log } : {}
+  };
+}
+function timeoutNotice(step, timeoutMs, output2) {
+  const reported = FAILURE_MARKERS.some((marker) => marker.test(output2));
+  const silence = step.command[0] === "go" ? "no test failure was reported up to then" : "";
+  return [
+    `time limit reached: "${step.name}" was stopped after ${timeoutMs} ms${[
+      reported ? "the output up to then already reports failures" : silence
+    ].filter(Boolean).map((note) => `; ${note}`).join("")}.`,
+    'Raise "timeoutMs" of this step in .supertools.json gate.steps (the list replaces auto-detection).'
+  ];
+}
+async function runGate(steps, options) {
+  const gitDir = await findGitDir(options.cwd);
+  if (!gitDir) {
+    return {
+      overall: "red",
+      steps: [],
+      stamp: null,
+      stampPath: null,
+      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
+      error: `Not a git repository: ${options.cwd}`
+    };
+  }
+  let fingerprint;
+  let head;
+  try {
+    fingerprint = await computeTreeFingerprint(options.cwd);
+    head = await readHead(options.cwd);
+  } catch (error62) {
+    return {
+      overall: "red",
+      steps: [],
+      stamp: null,
+      stampPath: null,
+      ...options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {},
+      error: error62 instanceof Error ? error62.message : String(error62)
+    };
+  }
+  const runner = options.runner ?? defaultGateRunner;
+  const results = [];
+  const logDir = join12(gitDir, GATE_LOG_DIR);
+  try {
+    if (existsSync14(logDir)) {
+      for (const entry of readdirSync3(logDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith(".log")) {
+          unlinkSync2(join12(logDir, entry.name));
+        }
+      }
+    }
+  } catch {}
+  const logFileNames = assignLogFileNames(steps);
+  for (let index = 0;index < steps.length; index++) {
+    const step = steps[index];
+    const startedAt = Date.now();
+    let exitCode;
+    let output2;
+    let timedOut = false;
+    const timeoutMs = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+    try {
+      const result = await runner(step.command, {
+        cwd: step.cwd ?? options.cwd,
+        env: { ...process.env, ...step.env ?? {} },
+        timeoutMs
+      });
+      exitCode = result.exitCode;
+      output2 = result.output;
+      timedOut = result.timedOut === true;
+    } catch (error62) {
+      exitCode = null;
+      output2 = error62 instanceof Error ? error62.message : String(error62);
+    }
+    const durationMs = Date.now() - startedAt;
+    const ok = exitCode === 0 && !timedOut;
+    const logFile = join12(logDir, logFileNames[index]);
+    let logError;
+    try {
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync5(logFile, output2, "utf8");
+    } catch (error62) {
+      logError = error62 instanceof Error ? error62.message : String(error62);
+    }
+    const head2 = [
+      ...timedOut ? timeoutNotice(step, timeoutMs, output2) : [],
+      ...step.hint ? [step.hint] : []
+    ];
+    const stepResult = {
+      name: step.name,
+      ok,
+      durationMs,
+      exitCode,
+      command: [...step.command],
+      ...timedOut ? { timedOut } : {},
+      ...logError === undefined ? { log: logFile, logLines: countLines(output2) } : { logError },
+      ...ok ? {} : { detail: [...head2, tail(output2, TAIL_LINES - head2.length)].join(`
+`) }
+    };
+    results.push(stepResult);
+    if (!ok)
+      break;
+  }
+  const failed = results.some((step) => !step.ok);
+  const stoppedAt = results.find((step) => !step.ok)?.name;
+  const notRun = [
+    ...options.notRun ?? [],
+    ...options.testsSkipped !== undefined ? [`no tests: ${options.testsSkipped}`] : [],
+    ...steps.slice(results.length).map((step) => `${step.name}: not reached after ${stoppedAt}`)
+  ];
+  const uncovered = notRun.length > 0 ? { notRun } : {};
+  const overall = failed ? "red" : options.testsSkipped !== undefined ? "incomplete" : "green";
+  const stamp = {
+    version: 1,
+    tool: GATE_TOOL_NAME,
+    toolVersion: options.toolVersion ?? GATE_TOOL_VERSION,
+    fingerprint,
+    head,
+    gatedAt: (options.now ?? (() => new Date))().toISOString(),
+    overall: overall === "green" ? "green" : "red",
+    steps: results.map(stampStep),
+    ...uncovered
+  };
+  const testsSkipped = options.testsSkipped !== undefined ? { testsSkipped: options.testsSkipped } : {};
+  try {
+    writeStamp(gitDir, stamp);
+  } catch (error62) {
+    return {
+      overall,
+      steps: results,
+      stamp: null,
+      stampPath: null,
+      ...testsSkipped,
+      ...uncovered,
+      error: `Could not write stamp: ${error62 instanceof Error ? error62.message : String(error62)}`
+    };
+  }
+  return {
+    overall,
+    steps: results,
+    stamp,
+    stampPath: stampPath(gitDir),
+    ...testsSkipped,
+    ...uncovered
+  };
+}
+var GATE_TOOL_VERSION, GATE_TOOL_NAME = "gate_run", GATE_STAMP_FILE = "four-gate.json", GATE_LOG_DIR = "four-gate", DEFAULT_STEP_TIMEOUT_MS = 600000, TAIL_LINES = 20, decoder, NO_TEST_RUNNER_REASON = "no test runner detected \u2014 set .supertools.json gate.steps", RACE_PROBE_TIMEOUT_MS = 300000, DENO_SCAN_SKIP_DIRS, DENO_SCAN_MAX_FILES = 200, DENO_SCAN_MAX_DIRS = 500, DENO_TEST_LINE, STOP_GRACE_MS = 1000, defaultGateRunner = async (command, options) => {
+  const proc = Bun.spawn(command, {
+    cwd: options.cwd,
+    env: options.env,
+    stdout: "pipe",
+    stderr: "pipe",
+    detached: true
+  });
+  const out2 = collect(proc.stdout);
+  const err2 = collect(proc.stderr);
+  const later = [];
+  let timedOut = false;
+  later.push(setTimeout(() => {
+    timedOut = true;
+    signalGroup(proc.pid, "SIGTERM");
+    later.push(setTimeout(() => {
+      signalGroup(proc.pid, "SIGKILL");
+      later.push(setTimeout(() => {
+        out2.stop();
+        err2.stop();
+      }, STOP_GRACE_MS));
+    }, STOP_GRACE_MS));
+  }, options.timeoutMs));
+  try {
+    const [stdout, stderr] = await Promise.all([out2.text, err2.text]);
+    const exitCode = await proc.exited;
+    if (timedOut) {
+      signalGroup(proc.pid, "SIGKILL");
+      for (let i3 = 0;i3 < 100 && signalGroup(proc.pid, 0); i3++)
+        await Bun.sleep(10);
+    }
+    return { exitCode, output: `${stdout}${stderr}`, ...timedOut ? { timedOut } : {} };
+  } finally {
+    for (const timer of later)
+      clearTimeout(timer);
+  }
+}, FAILURE_MARKERS;
+var init_gate = __esm(() => {
+  init_package();
+  init_lint_file();
+  init_run_tests();
+  init_ts_module();
+  GATE_TOOL_VERSION = version2;
+  decoder = new TextDecoder;
+  DENO_SCAN_SKIP_DIRS = new Set([
+    "node_modules",
+    ".git",
+    "dist",
+    "vendor",
+    "target",
+    ".next",
+    "coverage",
+    "build",
+    ".worktrees"
+  ]);
+  DENO_TEST_LINE = /^\s*Deno\.test\(/;
+  FAILURE_MARKERS = [
+    /^\s*--- FAIL:|WARNING: DATA RACE/m,
+    /\.\.\. FAILED|test result: FAILED|panicked at/,
+    /FAILURES!|ERRORS!|^There (was|were) \d+ (failure|error)/m,
+    /^\(fail\) |^\s*[\u2717\u00D7] /m,
+    /^\s*\u25CF |^\s*FAIL /m
+  ];
+});
+
+// src/tools/gate-run.ts
+var exports_gate_run = {};
+__export(exports_gate_run, {
+  gateRunTool: () => gateRunTool
+});
+var gateRunTool;
+var init_gate_run = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  init_config();
+  init_gate();
+  gateRunTool = tool({
+    description: `Run the project's full local quality gate once and record the result in .git/four-gate.json.
+
+Detected order: lockfile (bun install --frozen-lockfile, only with bun.lock) \u2192 lint \u2192 static analysis (phpstan / typecheck / go build + go vet + golangci-lint / cargo clippy / deno check) \u2192 framework gate (Symfony bin/console commands it lists) \u2192 tests. Stops at the first failing step. PHP steps run with XDEBUG_MODE=off.
+
+Tests auto-detection: PHPUnit / deno test (deno.json(c), or for a project without one and without a Bun/Node project marker a Deno test-file heuristic scanning for _test.ts/.test.ts files with a line starting with Deno.test() / go test -race (plain go test where the race detector does not work, reported as "no race run") / cargo test / Vitest / Jest / bun test with a Bun/Node project marker (package.json, bun.lock, bun.lockb, bunfig.toml; marker checked first and wins over the Deno heuristic). With no test runner detected, the tests step is skipped with the reason "no test runner detected \u2014 set .supertools.json gate.steps" and the overall result is incomplete (red stamp \u2192 gate_verify fresh-red).
+
+A non-empty .supertools.json "gate.steps" replaces auto-detection. A step stopped at its time limit (timeoutMs, default 600000) is marked "timeout", not "fail". "not run" names: no race run, no golangci-lint run, no static analysis (PHP without phpstan), no typecheck (Deno without an entry file), no Go checks, no Rust checks or no package.json typecheck or tests where another language takes precedence, no tests (no test runner detected), and steps not reached after a failure; with configured gate.steps only the last applies. The stamp records the working-tree fingerprint, per-step commands and results, what was not run and the tool version, so gate_verify can check it without re-running. Returns one compact line per executed step plus failures only. Each executed step's complete combined stdout+stderr is written to <gitDir>/four-gate/<step>.log inside the resolved git directory (absolute path, same base as the stamp; overwritten on every run, green steps included); a failed step prints one extra line "    log: <absolute path> (N lines)" after its tail detail, or "    log not written: <reason>" when the log could not be written.`,
+    args: {
+      directory: tool.schema.string().optional().describe("Project directory to gate (defaults to the tool context directory). Use to gate a foreign repo.")
+    },
+    async execute(args2, ctx) {
+      const directory = args2.directory ?? ctx.directory;
+      logDebugEvent("gate_run.start", { directory });
+      try {
+        const loaded = loadSupertoolsConfig(directory);
+        if (!loaded.ok) {
+          return `Error: ${loaded.error}`;
+        }
+        const detection = await detectGate(directory, loaded.config.gate.steps);
+        const result = await runGate(detection.steps, {
+          cwd: directory,
+          testsSkipped: detection.testsSkipped,
+          notRun: detection.notRun
+        });
+        if (result.error)
+          return `Error: ${result.error}`;
+        const width = Math.max(4, ...result.steps.map((step) => step.name.length), ...result.testsSkipped ? ["tests".length] : []);
+        const lines2 = [];
+        for (const step of result.steps) {
+          const seconds = (step.durationMs / 1000).toFixed(1);
+          const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
+          lines2.push(`  ${step.name.padEnd(width)}  ${status}  ${seconds}s`);
+          if (!step.ok && step.detail) {
+            for (const detailLine of step.detail.split(`
+`).slice(-20)) {
+              lines2.push(`    ${detailLine}`);
+            }
+          }
+          if (!step.ok && step.log) {
+            lines2.push(`    log: ${step.log} (${step.logLines ?? 0} lines)`);
+          }
+          if (!step.ok && step.logError) {
+            lines2.push(`    log not written: ${step.logError}`);
+          }
+        }
+        if (result.testsSkipped) {
+          lines2.push(`  ${"tests".padEnd(width)}  skipped  (${result.testsSkipped})`);
+        }
+        for (const entry of result.notRun ?? []) {
+          if (entry !== `no tests: ${result.testsSkipped}`)
+            lines2.push(`not run: ${entry}`);
+        }
+        lines2.push(`overall: ${result.overall}`);
+        if (result.stampPath)
+          lines2.push(`stamp: ${result.stampPath}`);
+        if (result.stamp)
+          lines2.push(`fingerprint: ${result.stamp.fingerprint.slice(0, 12)}`);
+        logDebugEvent("gate_run.complete", {
+          directory,
+          overall: result.overall,
+          steps: result.steps.length
+        });
+        return lines2.join(`
+`);
+      } catch (error62) {
+        const message = error62 instanceof Error ? error62.message : String(error62);
+        logDebugEvent("gate_run.error", { directory, error: message });
+        return `Error: ${message}`;
+      }
+    }
+  });
+});
+
+// src/tools/gate-verify.ts
+var exports_gate_verify = {};
+__export(exports_gate_verify, {
+  gateVerifyTool: () => gateVerifyTool,
+  formatGateVerifyResult: () => formatGateVerifyResult
+});
+function fromOlderGateRun(stamp) {
+  if (stamp.steps.length === 0)
+    return stamp.notRun === undefined;
+  return stamp.steps.some((step) => step.command === undefined);
+}
+function gapMark(stamp) {
+  if (fromOlderGateRun(stamp))
+    return " (coverage unknown)";
+  const count = stamp.notRun?.length ?? 0;
+  if (count === 0)
+    return "";
+  return ` (${count} ${count === 1 ? "check" : "checks"} not run)`;
+}
+function coverage(stamp) {
+  return [
+    ...stamp.steps.map((step) => {
+      const status = step.ok ? "ok" : step.timedOut ? "timeout" : "fail";
+      const command = step.command ? ` (${step.command.join(" ")})` : "";
+      return `  ran: ${step.name} ${status}${command}`;
+    }),
+    ...(stamp.notRun ?? []).map((entry) => `  not run: ${entry}`),
+    ...fromOlderGateRun(stamp) ? ["  not run: unknown, stamp written by an older gate_run"] : []
+  ];
+}
+function formatGateVerifyResult(state, stamp) {
+  const prefix = stamp ? stamp.fingerprint.slice(0, 12) : "";
+  switch (state) {
+    case "fresh-green":
+    case "fresh-red":
+      return [
+        `${state} \u2014 fingerprint ${prefix}, gated ${stamp?.gatedAt}${stamp ? gapMark(stamp) : ""}`,
+        ...stamp ? coverage(stamp) : []
+      ].join(`
+`);
+    case "stale":
+      return `stale \u2014 working tree changed since ${stamp?.gatedAt} (stamp ${prefix})`;
+    default:
+      return "missing \u2014 no valid .git/four-gate.json stamp";
+  }
+}
+var gateVerifyTool;
+var init_gate_verify = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  init_gate();
+  gateVerifyTool = tool({
+    description: `Verify a gate_run stamp without running the gate.
+
+Recomputes the working-tree fingerprint and compares it with .git/four-gate.json. The first word of the result is the state: fresh-green, fresh-red, stale or missing. A fresh result then lists what the stamp covers ("ran:" with the command) and what it does not ("not run:"); the first line then ends in "(N checks not run)", N counting the "not run:" lines, or "(coverage unknown)" for a stamp written by an older gate_run. Corrupt or absent stamps report missing.`,
+    args: {
+      directory: tool.schema.string().optional().describe("Project directory to verify (defaults to the tool context directory). Use to verify a foreign repo.")
+    },
+    async execute(args2, ctx) {
+      const directory = args2.directory ?? ctx.directory;
+      logDebugEvent("gate_verify.start", { directory });
+      const { state, stamp } = await verifyStamp(directory);
+      return formatGateVerifyResult(state, stamp);
+    }
+  });
+});
+
+// src/tools/sonar-search.ts
+var exports_sonar_search = {};
+__export(exports_sonar_search, {
+  sonarSearchTool: () => sonarSearchTool
+});
+import { readFileSync as readFileSync13 } from "fs";
+import { join as join13 } from "path";
+import { homedir as homedir2 } from "os";
+function resolveApiKey() {
+  const fromEnv = process.env.PERPLEXITY_API_KEY;
+  if (fromEnv)
+    return fromEnv;
+  const dataHome = process.env.XDG_DATA_HOME || join13(homedir2(), ".local", "share");
+  const authPath = join13(dataHome, "opencode", "auth.json");
+  try {
+    const parsed = JSON.parse(readFileSync13(authPath, "utf-8"));
+    const key = parsed?.perplexity?.key;
+    return typeof key === "string" ? key : "";
+  } catch {
+    return "";
+  }
+}
+var PERPLEXITY_API = "https://api.perplexity.ai/chat/completions", VALID_MODELS, sonarSearchTool;
+var init_sonar_search = __esm(() => {
+  init_dist();
+  init_debug_logger();
+  VALID_MODELS = ["sonar", "sonar-pro"];
+  sonarSearchTool = tool({
+    description: `Web search via Perplexity Sonar using your own account (no Exa rate limits). Returns a concise answer plus citation URLs. Defaults to the fast 'sonar' model; pass model:'sonar-pro' for deeper research.`,
+    args: {
+      query: tool.schema.string().describe("The search query"),
+      model: tool.schema.string().optional().describe("Model: 'sonar' (fast, default) or 'sonar-pro' (deeper)"),
+      max_tokens: tool.schema.number().optional().describe("Max answer tokens (default 1000)")
+    },
+    async execute(args2, _ctx) {
+      const query = args2.query.trim();
+      if (!query) {
+        throw new Error("query is required");
+      }
+      const model = args2.model || "sonar";
+      if (!VALID_MODELS.includes(model)) {
+        throw new Error(`Invalid model: ${model}. Must be one of: ${VALID_MODELS.join(", ")}`);
+      }
+      const apiKey = resolveApiKey();
+      if (!apiKey) {
+        throw new Error("Perplexity API key not found. Set PERPLEXITY_API_KEY or connect Perplexity in opencode.");
+      }
+      logDebugEvent("sonar_search.start", { model, queryLength: query.length });
+      const response = await fetch(PERPLEXITY_API, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: query }],
+          max_tokens: args2.max_tokens ?? 1000,
+          temperature: 0.2
+        }),
+        signal: AbortSignal.timeout(30000)
+      });
+      if (!response.ok) {
+        const body2 = await response.text().catch(() => "");
+        throw new Error(`Perplexity API error ${response.status}: ${body2.substring(0, 300)}`);
+      }
+      const data = await response.json();
+      const answer2 = data.choices?.[0]?.message?.content?.trim() ?? "";
+      const citations = Array.isArray(data.citations) ? data.citations : [];
+      const result = { query, model, answer: answer2, citations };
+      logDebugEvent("sonar_search.complete", {
+        model,
+        answerLength: answer2.length,
+        citationCount: citations.length
+      });
+      return {
+        title: `Search: ${query.substring(0, 60)}`,
+        output: JSON.stringify(result, null, 2),
+        metadata: result
+      };
+    }
+  });
+});
+
 // src/tools/lsp-references.ts
 var exports_lsp_references = {};
 __export(exports_lsp_references, {
   lspReferencesTool: () => lspReferencesTool
 });
-import { relative as relative4 } from "path";
-import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "url";
+import { relative as relative5 } from "path";
+import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL3 } from "url";
 function uriToPath(uri) {
   if (!uri.startsWith("file://"))
     return uri;
   try {
-    return fileURLToPath2(uri);
+    return fileURLToPath3(uri);
   } catch {
     return uri.slice(7);
   }
 }
 function toRelativePath(uri, baseDir) {
   const filePath = uriToPath(uri);
-  const rel = relative4(baseDir, filePath);
+  const rel = relative5(baseDir, filePath);
   if (rel.startsWith("..") || rel === "")
     return filePath;
   return "./" + rel;
@@ -25055,12 +25283,12 @@ var init_lsp_references = __esm(() => {
       file_path: tool.schema.string().describe("Absolute path to file"),
       line: tool.schema.number().describe("1-based line number (user-friendly, converted to 0-based for LSP)"),
       character: tool.schema.number().optional().default(1).describe("1-based character offset (default: 1)"),
-      max_results: tool.schema.number().optional().default(DEFAULT_MAX_RESULTS).describe("Maximum number of references to return (default: 50)"),
+      limit: tool.schema.number().optional().default(DEFAULT_MAX_RESULTS).describe("Maximum number of references to return (default: 50)"),
       directory: tool.schema.string().optional().describe("Base directory for rendering relative paths (defaults to the project directory).")
     },
     async execute(args2, ctx) {
-      const { file_path, line, character = 1, max_results = DEFAULT_MAX_RESULTS } = args2;
-      const validatedMax = Math.max(1, Math.floor(max_results)) || DEFAULT_MAX_RESULTS;
+      const { file_path, line, character = 1, limit = DEFAULT_MAX_RESULTS } = args2;
+      const validatedMax = Math.max(1, Math.floor(limit)) || DEFAULT_MAX_RESULTS;
       const lspLine = Math.max(0, line - 1);
       const lspChar = Math.max(0, character - 1);
       logDebugEvent("lsp_references.start", { file_path, line, character, lspLine, lspChar });
@@ -25113,13 +25341,13 @@ var init_lsp_references = __esm(() => {
             count: 0,
             references: [],
             truncated: false,
-            hint: `LSP server "${config2.command[0]}" is not installed.`
+            hint: `LSP server "${config2.command[0]}" ${registry2.whyUnavailable?.(absPath, baseDir) ?? "is not installed"}.`
           }),
           metadata: { file_path, line, character, available: false }
         };
       }
       const { client, languageId } = resolved;
-      const uri = pathToFileURL2(absPath).href;
+      const uri = pathToFileURL3(absPath).href;
       let fileText;
       try {
         fileText = await Bun.file(absPath).text();
@@ -25196,7 +25424,7 @@ var exports_lsp_hover = {};
 __export(exports_lsp_hover, {
   lspHoverTool: () => lspHoverTool
 });
-import { pathToFileURL as pathToFileURL3 } from "url";
+import { pathToFileURL as pathToFileURL4 } from "url";
 function cleanMarkdown(text) {
   let cleaned = text.replace(/```[\w]*\n?/g, "");
   cleaned = cleaned.replace(/`([^`]+)`/g, "$1");
@@ -25288,14 +25516,14 @@ var init_lsp_hover = __esm(() => {
             available: false,
             file: file_path,
             position: { line, character },
-            hint: `LSP server "${config2.command[0]}" is not installed.`,
+            hint: `LSP server "${config2.command[0]}" ${registry2.whyUnavailable?.(absPath, configRoot) ?? "is not installed"}.`,
             suggestion: config2.installHint ?? `Install the language server for ${config2.languageId}`
           }),
           metadata: {}
         };
       }
       const { client, languageId } = resolved;
-      const uri = pathToFileURL3(absPath).href;
+      const uri = pathToFileURL4(absPath).href;
       let fileText;
       try {
         fileText = await Bun.file(absPath).text();
@@ -25360,8 +25588,8 @@ __export(exports_file_outline, {
   fileOutlineTool: () => fileOutlineTool,
   MAX_OUTLINE_LINES: () => MAX_OUTLINE_LINES
 });
-import { extname as extname2, isAbsolute as isAbsolute3, relative as relative5, resolve as resolve12 } from "path";
-import { pathToFileURL as pathToFileURL4 } from "url";
+import { extname as extname2, isAbsolute as isAbsolute3, relative as relative6, resolve as resolve12 } from "path";
+import { pathToFileURL as pathToFileURL5 } from "url";
 function symbolKindLabel(kind) {
   return KIND_LABELS[kind] ?? DEFAULT_KIND;
 }
@@ -25517,19 +25745,19 @@ function formatOutline(files, maxLines = MAX_OUTLINE_LINES) {
     }
   }
   const limit = normalizeLimit(maxLines);
-  const lines = [];
+  const lines2 = [];
   let emittedSymbols = 0;
   for (const entry of entries) {
-    if (lines.length >= limit)
+    if (lines2.length >= limit)
       break;
-    lines.push(entry.text);
+    lines2.push(entry.text);
     if (entry.symbol)
       emittedSymbols++;
   }
   const dropped = totalSymbols - emittedSymbols;
   if (dropped > 0)
-    lines.push(`\u2026 (${dropped} more symbols)`);
-  return lines.join(`
+    lines2.push(`\u2026 (${dropped} more symbols)`);
+  return lines2.join(`
 `);
 }
 function normalizeDepth(value) {
@@ -25553,7 +25781,7 @@ function countLines2(text) {
 function toDisplayPath(rawPath, absPath, baseDir) {
   if (!isAbsolute3(rawPath))
     return rawPath.replace(/^\.\//, "");
-  const rel = relative5(baseDir, absPath);
+  const rel = relative6(baseDir, absPath);
   if (rel && !rel.startsWith(".."))
     return rel;
   return absPath;
@@ -25580,7 +25808,7 @@ async function tryLspOutline(absPath, text, maxDepth, configRoot) {
   if (!resolved)
     return [];
   try {
-    const uri = pathToFileURL4(absPath).href;
+    const uri = pathToFileURL5(absPath).href;
     await resolved.client.openDocument(uri, text, resolved.languageId);
     const raw = await resolved.client.documentSymbol(uri);
     if (raw.length === 0)
@@ -25709,13 +25937,13 @@ var init_file_outline = __esm(() => {
 
 // src/lib/workspace-edit.ts
 import { readFile as readFilePromise, writeFile as writeFilePromise } from "fs/promises";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import { fileURLToPath as fileURLToPath4 } from "url";
 function uriToPath2(uri) {
   if (!uri.startsWith("file:")) {
     throw new Error(`Unsupported URI (only file: URIs are supported): ${uri}`);
   }
   try {
-    return fileURLToPath3(uri);
+    return fileURLToPath4(uri);
   } catch (err2) {
     const reason = err2 instanceof Error ? err2.message : String(err2);
     throw new Error(`Invalid file URI "${uri}": ${reason}`, { cause: err2 });
@@ -25938,7 +26166,7 @@ __export(exports_lsp_code_action, {
   createLspCodeActionTool: () => createLspCodeActionTool
 });
 import { readFile as readFilePromise2 } from "fs/promises";
-import { pathToFileURL as pathToFileURL5 } from "url";
+import { pathToFileURL as pathToFileURL6 } from "url";
 function jsonResult(payload) {
   return { title: "LSP Code Action", output: JSON.stringify(payload, null, 2), metadata: {} };
 }
@@ -25949,29 +26177,29 @@ function formatRange(range) {
   return `${range.start.line + 1}:${range.start.character + 1}-${range.end.line + 1}:${range.end.character + 1}`;
 }
 function resolveRange(source, input2) {
-  const lines = source.split(`
+  const lines2 = source.split(`
 `).map((line) => line.endsWith("\r") ? line.slice(0, -1) : line);
   if (input2.line === undefined) {
     if (input2.column !== undefined || input2.endLine !== undefined || input2.endColumn !== undefined) {
       return { error: "line is required when column, endLine or endColumn is given" };
     }
-    const last = lines.length - 1;
+    const last = lines2.length - 1;
     return {
       start: { line: 0, character: 0 },
-      end: { line: last, character: lines[last].length }
+      end: { line: last, character: lines2[last].length }
     };
   }
-  if (!Number.isInteger(input2.line) || input2.line < 1 || input2.line > lines.length) {
+  if (!Number.isInteger(input2.line) || input2.line < 1 || input2.line > lines2.length) {
     return { error: `line ${input2.line} is outside the file` };
   }
   const startLine = input2.line - 1;
   const column = input2.column ?? 1;
-  if (!Number.isInteger(column) || column < 1 || column > lines[startLine].length + 1) {
+  if (!Number.isInteger(column) || column < 1 || column > lines2[startLine].length + 1) {
     return { error: `column ${column} is outside line ${input2.line}` };
   }
   const startChar = column - 1;
   const endLineNumber = input2.endLine ?? input2.line;
-  if (!Number.isInteger(endLineNumber) || endLineNumber < input2.line || endLineNumber > lines.length) {
+  if (!Number.isInteger(endLineNumber) || endLineNumber < input2.line || endLineNumber > lines2.length) {
     return {
       error: `endLine ${endLineNumber} is invalid (must be >= line and inside the file)`
     };
@@ -25979,12 +26207,12 @@ function resolveRange(source, input2) {
   const endLine = endLineNumber - 1;
   let endChar;
   if (input2.endColumn !== undefined) {
-    if (!Number.isInteger(input2.endColumn) || input2.endColumn < 1 || input2.endColumn > lines[endLine].length + 1) {
+    if (!Number.isInteger(input2.endColumn) || input2.endColumn < 1 || input2.endColumn > lines2[endLine].length + 1) {
       return { error: `endColumn ${input2.endColumn} is outside line ${endLineNumber}` };
     }
     endChar = input2.endColumn - 1;
   } else {
-    endChar = lines[endLine].length;
+    endChar = lines2[endLine].length;
   }
   if (endLine === startLine && endChar < startChar) {
     return { error: "range end is before its start" };
@@ -26029,8 +26257,8 @@ function describeActions(actions, filePath, range) {
   if (actions.length === 0) {
     return `No code actions available for ${filePath} (${formatRange(range)}).`;
   }
-  const lines = actions.map((action, index) => `[${index}] ${action.kind ?? "command"} \u2014 ${action.title}${action.disabled ? ` (disabled: ${action.disabled.reason})` : ""}`);
-  return [`available actions: ${actions.length}`, ...lines].join(`
+  const lines2 = actions.map((action, index) => `[${index}] ${action.kind ?? "command"} \u2014 ${action.title}${action.disabled ? ` (disabled: ${action.disabled.reason})` : ""}`);
+  return [`available actions: ${actions.length}`, ...lines2].join(`
 `);
 }
 function emptySummary() {
@@ -26068,12 +26296,12 @@ async function applyEdits(summary, edits, dryRun, root) {
 }
 async function executeLspCodeAction(args2, directory, registry2) {
   const configRoot = directory ?? process.cwd();
-  const absPath = resolveInProject(configRoot, args2.filePath);
+  const absPath = resolveInProject(configRoot, args2.file_path);
   if (!absPath) {
     return jsonResult({
       available: false,
-      file: args2.filePath,
-      hint: outsideProjectHint(args2.filePath)
+      file: args2.file_path,
+      hint: outsideProjectHint(args2.file_path)
     });
   }
   let source;
@@ -26082,13 +26310,13 @@ async function executeLspCodeAction(args2, directory, registry2) {
   } catch {
     return jsonResult({
       available: false,
-      file: args2.filePath,
-      hint: `Could not read file: ${args2.filePath}`
+      file: args2.file_path,
+      hint: `Could not read file: ${args2.file_path}`
     });
   }
   const range = resolveRange(source, args2);
   if ("error" in range) {
-    return jsonResult({ available: false, file: args2.filePath, hint: range.error });
+    return jsonResult({ available: false, file: args2.file_path, hint: range.error });
   }
   const resolved = registry2.resolveServer(absPath, { configRoot });
   if (!resolved) {
@@ -26096,33 +26324,33 @@ async function executeLspCodeAction(args2, directory, registry2) {
     if (!config2) {
       return jsonResult({
         available: false,
-        file: args2.filePath,
+        file: args2.file_path,
         range,
         hint: "No LSP server configured for this file type. Add a server config for the file extension."
       });
     }
     return jsonResult({
       available: false,
-      file: args2.filePath,
+      file: args2.file_path,
       range,
-      hint: `LSP server "${config2.command[0]}" is not installed.`,
+      hint: `LSP server "${config2.command[0]}" ${registry2.whyUnavailable?.(absPath, configRoot) ?? "is not installed"}.`,
       suggestion: config2.installHint ?? `Install the language server for ${config2.languageId}`
     });
   }
-  const uri = pathToFileURL5(absPath).href;
+  const uri = pathToFileURL6(absPath).href;
   const { client, languageId } = resolved;
   try {
     await client.openDocument(uri, source, languageId);
     const actions = await client.codeAction(uri, range, { diagnostics: [] });
     currentSignal()?.throwIfAborted();
     if (args2.mode !== "apply") {
-      return textResult(describeActions(actions, args2.filePath, range));
+      return textResult(describeActions(actions, args2.file_path, range));
     }
     const selected = selectAction(actions, args2);
     if ("error" in selected) {
       return jsonResult({
         available: true,
-        file: args2.filePath,
+        file: args2.file_path,
         range,
         mode: "apply",
         applied: false,
@@ -26140,7 +26368,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
     if (action.disabled) {
       return jsonResult({
         available: true,
-        file: args2.filePath,
+        file: args2.file_path,
         range,
         mode: "apply",
         action: subject,
@@ -26180,7 +26408,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
     if (commandEdits.length > 0)
       await applyEdits(summary, commandEdits, false, configRoot);
     logDebugEvent("lsp_code_action.apply", {
-      filePath: args2.filePath,
+      filePath: args2.file_path,
       range,
       kind: action.kind ?? null,
       title: action.title,
@@ -26194,7 +26422,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
     const noEffect = !action.edit && !commandExecuted && commandError === undefined;
     return jsonResult({
       available: true,
-      file: args2.filePath,
+      file: args2.file_path,
       range,
       mode: "apply",
       action: { ...subject, kind: action.kind ?? null, title: action.title },
@@ -26216,7 +26444,7 @@ async function executeLspCodeAction(args2, directory, registry2) {
     currentSignal()?.throwIfAborted();
     return jsonResult({
       available: true,
-      file: args2.filePath,
+      file: args2.file_path,
       range,
       mode: args2.mode ?? "list",
       error: err2 instanceof Error ? err2.message : String(err2)
@@ -26227,7 +26455,7 @@ function createLspCodeActionTool(context = {}) {
   return tool({
     description: "List and apply LSP code actions for a range (refactorings, quick fixes, source actions). Examples: Go extract function/variable and stub interface methods, Rust extract function and fill match arms, TypeScript/JavaScript extract function/constant and organize imports. Language-agnostic \u2014 any language with a registered LSP server. Returns compact path:line references, never full file contents. A stopped apply call may already have written the own edit of the action.",
     args: {
-      filePath: z2.string().describe("Absolute file path"),
+      file_path: z2.string().describe("Absolute file path"),
       mode: z2.enum(["list", "apply"]).default("list").describe("list available actions, or apply one selected action"),
       line: z2.number().optional().describe("1-based start line; omit to use the whole file as the range"),
       column: z2.number().optional().describe("1-based start column (default: 1)"),
@@ -26240,7 +26468,8 @@ function createLspCodeActionTool(context = {}) {
     },
     execute: async (args2, ctx) => {
       const registry2 = context.registry ?? getLspRegistry();
-      return withAbort(ctx.abort, () => executeLspCodeAction(args2, ctx.directory, registry2));
+      const done = await withAbort(ctx.abort, () => executeLspCodeAction(args2, ctx.directory, registry2));
+      return addDiagnostics(done, ctx, registry2);
     }
   });
 }
@@ -26252,6 +26481,7 @@ var init_lsp_code_action = __esm(() => {
   init_project_boundary();
   init_lsp_registry();
   init_workspace_edit();
+  init_write_diagnostics();
   z2 = tool.schema;
   lspCodeActionTool = createLspCodeActionTool();
 });
@@ -26263,8 +26493,8 @@ __export(exports_lsp_diagnostics, {
   createLspDiagnosticsTool: () => createLspDiagnosticsTool
 });
 import { readdirSync as readdirSync4 } from "fs";
-import { join as join14, relative as relative6, resolve as resolve13 } from "path";
-import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "url";
+import { join as join14, relative as relative7, resolve as resolve13 } from "path";
+import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL7 } from "url";
 function parseSeverityFilter(input2) {
   const value = (input2 ?? "error").trim().toLowerCase();
   switch (value) {
@@ -26300,14 +26530,14 @@ function uriToPath3(uri) {
   if (!uri.startsWith("file://"))
     return uri;
   try {
-    return fileURLToPath4(uri);
+    return fileURLToPath5(uri);
   } catch {
     return uri.slice(7);
   }
 }
 function toRelativePath2(uriOrPath, baseDir) {
   const filePath = uriToPath3(uriOrPath);
-  const rel = relative6(baseDir, filePath);
+  const rel = relative7(baseDir, filePath);
   if (rel.startsWith("..") || rel === "")
     return filePath;
   return "./" + rel;
@@ -26389,7 +26619,7 @@ function reportFilter(root, baseDir) {
       return null;
     let file2;
     try {
-      file2 = fileURLToPath4(uri);
+      file2 = fileURLToPath5(uri);
     } catch {
       return null;
     }
@@ -26411,13 +26641,13 @@ function collectWorkspaceReports(client, shown) {
 function createLspDiagnosticsTool(options = {}) {
   const { logger } = options;
   const definition = tool({
-    description: "Get diagnostics (errors/warnings/information/hints) for a file or the workspace from the running language server (rust-analyzer, tsserver, gopls, \u2026). Returns compact entries: path:line:col severity code message. Filterable by minimum severity, capped by max_results, with counts per severity.",
+    description: "Get diagnostics (errors/warnings/information/hints) for a file or the workspace from the running language server (rust-analyzer, tsserver, gopls, \u2026). Returns compact entries: path:line:col severity code message. Filterable by minimum severity, capped by limit, with counts per severity.",
     args: {
       file_path: tool.schema.string().optional().describe("File to inspect (absolute or relative to the project directory). Required unless workspace is true; in workspace mode it narrows the result to that file."),
       workspace: tool.schema.boolean().optional().describe("Return diagnostics for the whole workspace instead of one file (default: false)"),
       severity: tool.schema.string().optional().describe("Minimum severity to include: error (default), warning, information, hint/all \u2014 numeric 1\u20134 accepted"),
-      max_results: tool.schema.number().optional().describe("Maximum number of diagnostics to return (default: 100, max: 1000)"),
-      timeout_ms: tool.schema.number().optional().describe("How long to wait for the language server (default: 10000, clamped 1000\u2013120000)"),
+      limit: tool.schema.number().optional().describe("Maximum number of diagnostics to return (default: 100, max: 1000)"),
+      timeout_s: tool.schema.number().optional().describe("Seconds to wait for the language server (default: 10, clamped 1\u2013120)"),
       directory: tool.schema.string().optional().describe("Base directory for relative paths and workspace scanning (defaults to the project directory).")
     },
     async execute(args2, ctx) {
@@ -26428,8 +26658,8 @@ function createLspDiagnosticsTool(options = {}) {
       const workspace = args2.workspace === true;
       const scope = workspace ? "workspace" : "file";
       const severityFilter = parseSeverityFilter(args2.severity);
-      const maxResults = clamp(args2.max_results ?? DEFAULT_MAX_RESULTS2, 1, MAX_RESULTS_LIMIT);
-      const timeoutMs = clamp(args2.timeout_ms ?? DEFAULT_TIMEOUT_MS, 1000, MAX_TIMEOUT_MS);
+      const maxResults = clamp(args2.limit ?? DEFAULT_MAX_RESULTS2, 1, MAX_RESULTS_LIMIT);
+      const timeoutMs = clamp(args2.timeout_s ?? DEFAULT_TIMEOUT_MS / 1000, 1, MAX_TIMEOUT_MS / 1000) * 1000;
       const fileInput = args2.file_path?.trim();
       if (!workspace && !fileInput) {
         return emptyOutput(scope, baseDir, "file_path is required unless workspace is true.");
@@ -26458,12 +26688,13 @@ function createLspDiagnosticsTool(options = {}) {
         if (!config3) {
           return emptyOutput(scope, workspace ? baseDir : probeFile, "No LSP server configured for this file type.");
         }
-        return emptyOutput(scope, workspace ? baseDir : probeFile, `LSP server "${config3.command[0]}" is not installed (${config3.installHint ?? "install it to enable diagnostics"}).`);
+        return emptyOutput(scope, workspace ? baseDir : probeFile, `LSP server "${config3.command[0]}" ${registry2.whyUnavailable?.(probeFile, baseDir) ?? "is not installed"} (${config3.installHint ?? "install it to enable diagnostics"}).`);
       }
       const config2 = registry2.findConfig(probeFile, baseDir);
       const server = config2 ? serverName(config2) : undefined;
       const { client, languageId } = resolved;
       logger?.("debug", `lsp_diagnostics start scope=${scope} server=${server ?? "unknown"}`);
+      let unconfirmed = false;
       let entries;
       let fallbackHint;
       if (workspace) {
@@ -26492,7 +26723,7 @@ function createLspDiagnosticsTool(options = {}) {
         } catch {
           return emptyOutput(scope, absFile, `Could not read file: ${absFile}`);
         }
-        const uri = pathToFileURL6(absFile).href;
+        const uri = pathToFileURL7(absFile).href;
         const revisionBefore = client.getDiagnosticsRevision(uri);
         await client.openDocument(uri, fileText, languageId);
         const pushed = { value: null };
@@ -26523,6 +26754,7 @@ function createLspDiagnosticsTool(options = {}) {
         }
         const pushedResult = pushed.value;
         const diagnostics2 = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
+        unconfirmed = diagnostics2.length > 0 && client.currentDiagnostics(uri) === null && !pulled.length;
         entries = diagnostics2.map((diagnostic) => ({ file: absFile, diagnostic }));
       }
       const filtered = entries.filter((entry) => {
@@ -26548,14 +26780,14 @@ function createLspDiagnosticsTool(options = {}) {
           return byCharacter;
         return a.diagnostic.message.localeCompare(b.diagnostic.message);
       });
-      let errors3 = 0;
+      let errors4 = 0;
       let warnings = 0;
       let infos = 0;
       let hints = 0;
       for (const entry of filtered) {
         switch (entry.diagnostic.severity) {
           case 1:
-            errors3++;
+            errors4++;
             break;
           case 2:
             warnings++;
@@ -26591,7 +26823,7 @@ function createLspDiagnosticsTool(options = {}) {
         ...server ? { server } : {},
         file: workspace ? baseDir : probeFile,
         count: diagnostics.length,
-        errors: errors3,
+        errors: errors4,
         warnings,
         infos,
         hints,
@@ -26599,10 +26831,12 @@ function createLspDiagnosticsTool(options = {}) {
         truncated
       };
       const hintParts = [];
+      if (unconfirmed)
+        hintParts.push("Unconfirmed: the server may be answering about the text before this one.");
       if (fallbackHint)
         hintParts.push(fallbackHint);
       if (truncated) {
-        hintParts.push(`Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise max_results for the rest.`);
+        hintParts.push(`Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise limit for the rest.`);
       } else if (filtered.length === 0) {
         hintParts.push(severityFilter === 4 ? "No diagnostics." : `No ${SEVERITY_LABELS[severityFilter]} (or more severe) diagnostics.`);
       }
@@ -26617,7 +26851,7 @@ function createLspDiagnosticsTool(options = {}) {
           file: output2.file,
           available: true,
           count: output2.count,
-          errors: errors3,
+          errors: errors4,
           warnings,
           infos,
           hints,
@@ -29452,9 +29686,9 @@ ${JSON.stringify(symbolNames, null, 2)}`);
         this.language = null;
       } else if (language.constructor === Language) {
         address = language[0];
-        const version2 = C2._ts_language_abi_version(address);
-        if (version2 < MIN_COMPATIBLE_VERSION || LANGUAGE_VERSION < version2) {
-          throw new Error(`Incompatible language version ${version2}. Compatibility range ${MIN_COMPATIBLE_VERSION} through ${LANGUAGE_VERSION}.`);
+        const version3 = C2._ts_language_abi_version(address);
+        if (version3 < MIN_COMPATIBLE_VERSION || LANGUAGE_VERSION < version3) {
+          throw new Error(`Incompatible language version ${version3}. Compatibility range ${MIN_COMPATIBLE_VERSION} through ${LANGUAGE_VERSION}.`);
         }
         this.language = language;
       } else {
@@ -29873,12 +30107,12 @@ ${JSON.stringify(symbolNames, null, 2)}`);
 });
 
 // src/lib/php-parser.ts
-import { existsSync as existsSync14 } from "fs";
+import { existsSync as existsSync15 } from "fs";
 import { dirname as dirname8, resolve as resolve14 } from "path";
-import { fileURLToPath as fileURLToPath5 } from "url";
+import { fileURLToPath as fileURLToPath6 } from "url";
 function firstExisting(candidates) {
   for (const candidate of candidates) {
-    if (existsSync14(candidate))
+    if (existsSync15(candidate))
       return candidate;
   }
   return null;
@@ -30005,8 +30239,8 @@ function sourceLines(source) {
 `);
 }
 function indentationOfLine(source, row) {
-  const lines = sourceLines(source);
-  const line = lines[row] ?? "";
+  const lines2 = sourceLines(source);
+  const line = lines2[row] ?? "";
   return line.match(/^[ \t]*/)?.[0] ?? "";
 }
 function variableName(node2, source) {
@@ -30023,7 +30257,7 @@ function assertPhpIdentifier(name2, label) {
 var __dirname2, parserPromise = null, IDENTIFIER_RE, PHP_RESERVED_WORDS, PHP_SUPERGLOBALS;
 var init_php_parser = __esm(() => {
   init_web_tree_sitter();
-  __dirname2 = dirname8(fileURLToPath5(import.meta.url));
+  __dirname2 = dirname8(fileURLToPath6(import.meta.url));
   IDENTIFIER_RE = /^[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*$/;
   PHP_RESERVED_WORDS = new Set([
     "abstract",
@@ -30276,13 +30510,13 @@ async function extractMethod(input2) {
     assertPhpIdentifier(input2.newMethodName, "Method name");
     const visibility = input2.visibility ?? "private";
     const source = await readFilePromise3(input2.filePath, "utf-8");
-    const lines = sourceLines(source);
+    const lines2 = sourceLines(source);
     const startRow = input2.startLine - 1;
     const endRow = input2.endLine - 1;
-    if (!Number.isInteger(input2.startLine) || !Number.isInteger(input2.endLine) || input2.startLine < 1 || input2.endLine < 1 || input2.endLine > lines.length || input2.startLine > input2.endLine) {
+    if (!Number.isInteger(input2.startLine) || !Number.isInteger(input2.endLine) || input2.startLine < 1 || input2.endLine < 1 || input2.endLine > lines2.length || input2.startLine > input2.endLine) {
       return {
         success: false,
-        error: `Invalid line range: ${input2.startLine}-${input2.endLine} (file has ${lines.length} lines)`
+        error: `Invalid line range: ${input2.startLine}-${input2.endLine} (file has ${lines2.length} lines)`
       };
     }
     tree = await parsePhpStrict(source, input2.filePath);
@@ -30322,7 +30556,7 @@ async function extractMethod(input2) {
     for (let row = startRow;row <= endRow; row++) {
       if (row >= firstRow && row <= lastRow)
         continue;
-      if ((lines[row] ?? "").trim() !== "") {
+      if ((lines2[row] ?? "").trim() !== "") {
         return {
           success: false,
           error: `Selection contains code outside complete statements at line ${row + 1}`
@@ -30443,7 +30677,7 @@ async function extractMethod(input2) {
     let indentUnit = directIndent.startsWith(methodIndent) ? directIndent.slice(methodIndent.length) : "";
     if (indentUnit.length === 0)
       indentUnit = "    ";
-    const selectedLines = lines.slice(firstRow, lastRow + 1);
+    const selectedLines = lines2.slice(firstRow, lastRow + 1);
     const bodyLines = selectedLines.map((line) => {
       if (line.trim() === "")
         return "";
@@ -30522,21 +30756,21 @@ var init_extract_method = __esm(() => {
     "arrow_function"
   ]);
   extractMethodTool = tool({
-    description: "Extract complete statements from a PHP method into a new method. AST-based via tree-sitter-php. Rejects partial statements, return/yield/goto, escaping break/continue, static-method $this use and values that escape the selection. Input: filePath, startLine, endLine, newMethodName, visibility. Output: modifiedContent + parameters or a clear error.",
+    description: "Extract complete statements from a PHP method into a new method. AST-based via tree-sitter-php. Rejects partial statements, return/yield/goto, escaping break/continue, static-method $this use and values that escape the selection. Input: file_path, startLine, endLine, newMethodName, visibility. Output: modifiedContent + parameters or a clear error.",
     args: {
-      filePath: z3.string().describe("Absolute PHP file path"),
+      file_path: z3.string().describe("Absolute PHP file path"),
       startLine: z3.number().describe("Start line (1-indexed, inclusive)"),
       endLine: z3.number().describe("End line (1-indexed, inclusive)"),
       newMethodName: z3.string().describe("Name for the new method"),
       visibility: z3.enum(["private", "protected", "public"]).default("private").describe("Method visibility")
     },
     execute: async (args2) => {
-      const result = await extractMethod(args2);
+      const result = await extractMethod({ ...args2, filePath: args2.file_path });
       if (!result.success) {
         throw new Error(`extract_method failed: ${result.error}`);
       }
       logDebugEvent("extract_method", {
-        filePath: args2.filePath,
+        file_path: args2.file_path,
         newMethodName: args2.newMethodName,
         visibility: args2.visibility ?? "private",
         parameters: result.parameters ?? []
@@ -30554,7 +30788,7 @@ __export(exports_rename_symbol, {
   createRenameSymbolTool: () => createRenameSymbolTool
 });
 import { readFile as readFilePromise4 } from "fs/promises";
-import { pathToFileURL as pathToFileURL7 } from "url";
+import { pathToFileURL as pathToFileURL8 } from "url";
 function kindOfNode(node2) {
   switch (node2.type) {
     case "class_declaration":
@@ -30937,11 +31171,11 @@ async function renameSymbol(input2) {
         matchedDeclarations = atPosition;
       }
       if (matchedDeclarations.length > 1) {
-        const lines = matchedDeclarations.map((decl) => decl.nameNode.startPosition.row + 1).join(", ");
+        const lines2 = matchedDeclarations.map((decl) => decl.nameNode.startPosition.row + 1).join(", ");
         return {
           success: false,
           replacementCount: 0,
-          error: `Rename is ambiguous: '${oldName}' is declared at lines ${lines}. Pass line to select one declaration.`
+          error: `Rename is ambiguous: '${oldName}' is declared at lines ${lines2}. Pass line to select one declaration.`
         };
       }
       const declaration = matchedDeclarations[0];
@@ -31056,10 +31290,10 @@ function moduleRefusal(module2, filePath) {
   });
 }
 function locateSymbol(source, oldName, line, column) {
-  const lines = source.split(`
+  const lines2 = source.split(`
 `);
   if (line !== undefined) {
-    if (!Number.isInteger(line) || line < 1 || line > lines.length) {
+    if (!Number.isInteger(line) || line < 1 || line > lines2.length) {
       return { error: `line ${line} is outside the file` };
     }
     if (column !== undefined) {
@@ -31068,7 +31302,7 @@ function locateSymbol(source, oldName, line, column) {
       }
       return { line: line - 1, character: column - 1 };
     }
-    const character = lines[line - 1].indexOf(oldName);
+    const character = lines2[line - 1].indexOf(oldName);
     if (character < 0) {
       return { error: `'${oldName}' not found on line ${line}` };
     }
@@ -31088,12 +31322,12 @@ function locateSymbol(source, oldName, line, column) {
 }
 async function executeLspRename(args2, directory, registry2) {
   const configRoot = directory ?? process.cwd();
-  const absPath = resolveInProject(configRoot, args2.filePath);
+  const absPath = resolveInProject(configRoot, args2.file_path);
   if (!absPath) {
     return jsonResult2({
       available: false,
-      file: args2.filePath,
-      hint: outsideProjectHint(args2.filePath)
+      file: args2.file_path,
+      hint: outsideProjectHint(args2.file_path)
     });
   }
   let source;
@@ -31102,13 +31336,13 @@ async function executeLspRename(args2, directory, registry2) {
   } catch {
     return jsonResult2({
       available: false,
-      file: args2.filePath,
-      hint: `Could not read file: ${args2.filePath}`
+      file: args2.file_path,
+      hint: `Could not read file: ${args2.file_path}`
     });
   }
   const located = locateSymbol(source, args2.oldName, args2.line, args2.column);
   if ("error" in located) {
-    return jsonResult2({ available: false, file: args2.filePath, hint: located.error });
+    return jsonResult2({ available: false, file: args2.file_path, hint: located.error });
   }
   const resolved = registry2.resolveServer(absPath, { configRoot });
   if (!resolved) {
@@ -31116,18 +31350,18 @@ async function executeLspRename(args2, directory, registry2) {
     if (!config2) {
       return jsonResult2({
         available: false,
-        file: args2.filePath,
+        file: args2.file_path,
         hint: "No LSP server configured for this file type. Add a server config for the file extension."
       });
     }
     return jsonResult2({
       available: false,
-      file: args2.filePath,
-      hint: `LSP server "${config2.command[0]}" is not installed.`,
+      file: args2.file_path,
+      hint: `LSP server "${config2.command[0]}" ${registry2.whyUnavailable?.(absPath, configRoot) ?? "is not installed"}.`,
       suggestion: config2.installHint ?? `Install the language server for ${config2.languageId}`
     });
   }
-  const uri = pathToFileURL7(absPath).href;
+  const uri = pathToFileURL8(absPath).href;
   const position = { line: located.line + 1, character: located.character + 1 };
   try {
     const { client, languageId } = resolved;
@@ -31137,7 +31371,7 @@ async function executeLspRename(args2, directory, registry2) {
     if (!prepared) {
       return jsonResult2({
         available: false,
-        file: args2.filePath,
+        file: args2.file_path,
         position,
         hint: "rename not possible at this position"
       });
@@ -31149,7 +31383,7 @@ async function executeLspRename(args2, directory, registry2) {
       currentSignal()?.throwIfAborted();
       return jsonResult2({
         available: true,
-        file: args2.filePath,
+        file: args2.file_path,
         position,
         error: err2 instanceof Error ? err2.message : String(err2)
       });
@@ -31157,7 +31391,7 @@ async function executeLspRename(args2, directory, registry2) {
     if (!workspaceEdit) {
       return jsonResult2({
         available: true,
-        file: args2.filePath,
+        file: args2.file_path,
         position,
         error: "Rename returned no changes"
       });
@@ -31168,7 +31402,7 @@ async function executeLspRename(args2, directory, registry2) {
     if (!applied.applied)
       currentSignal()?.throwIfAborted();
     logDebugEvent("rename_symbol.lsp", {
-      filePath: args2.filePath,
+      filePath: args2.file_path,
       oldName: args2.oldName,
       newName: args2.newName,
       line: located.line + 1,
@@ -31181,7 +31415,7 @@ async function executeLspRename(args2, directory, registry2) {
     });
     return jsonResult2({
       available: true,
-      file: args2.filePath,
+      file: args2.file_path,
       newName: args2.newName,
       applied: applied.applied,
       totalEdits: applied.totalEdits,
@@ -31194,7 +31428,7 @@ async function executeLspRename(args2, directory, registry2) {
     currentSignal()?.throwIfAborted();
     return jsonResult2({
       available: true,
-      file: args2.filePath,
+      file: args2.file_path,
       position,
       error: err2 instanceof Error ? err2.message : String(err2)
     });
@@ -31205,7 +31439,7 @@ function createRenameSymbolTool(context = {}) {
   return tool({
     description: "Rename a symbol. PHP uses structural tree-sitter matching in ONE file \u2014 NOT semantic cross-file reference resolution. Go, Rust, TypeScript/JavaScript and other languages with a registered LSP server use prepareRename + rename and apply the WorkspaceEdit atomically. Pass line (and optionally column) to target the symbol; variable renames require a line.",
     args: {
-      filePath: z4.string().describe("Absolute file path"),
+      file_path: z4.string().describe("Absolute file path"),
       oldName: z4.string().describe("Existing symbol name to rename (leading $ allowed for PHP variables)"),
       newName: z4.string().describe("New identifier"),
       symbolKind: z4.enum([
@@ -31225,16 +31459,16 @@ function createRenameSymbolTool(context = {}) {
       dry_run: z4.boolean().default(false).describe("LSP path only: compute the edits without writing any file")
     },
     execute: async (args2, ctx) => {
-      if (fileExtension(args2.filePath) === ".php") {
+      if (fileExtension(args2.file_path) === ".php") {
         if (modules && !modules.includes("php")) {
-          return moduleRefusal("php", args2.filePath);
+          return moduleRefusal("php", args2.file_path);
         }
-        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args2.filePath);
+        const filePath = resolveInProject(ctx.directory ?? process.cwd(), args2.file_path);
         if (!filePath) {
           return jsonResult2({
             available: false,
-            file: args2.filePath,
-            hint: outsideProjectHint(args2.filePath)
+            file: args2.file_path,
+            hint: outsideProjectHint(args2.file_path)
           });
         }
         const result = await renameSymbol({ ...args2, filePath });
@@ -31242,7 +31476,7 @@ function createRenameSymbolTool(context = {}) {
           throw new Error(`rename_symbol failed: ${result.error}`);
         }
         logDebugEvent("rename_symbol", {
-          filePath: args2.filePath,
+          filePath: args2.file_path,
           oldName: args2.oldName,
           newName: args2.newName,
           symbolKind: args2.symbolKind ?? null,
@@ -31259,12 +31493,13 @@ function createRenameSymbolTool(context = {}) {
         }
         return result.modifiedContent ?? "";
       }
-      const requiredModule = requiredModuleFor(args2.filePath);
+      const requiredModule = requiredModuleFor(args2.file_path);
       if (requiredModule && modules && !modules.includes(requiredModule)) {
-        return moduleRefusal(requiredModule, args2.filePath);
+        return moduleRefusal(requiredModule, args2.file_path);
       }
       const registry2 = context.registry ?? getLspRegistry();
-      return withAbort(ctx.abort, () => executeLspRename(args2, ctx.directory, registry2));
+      const renamed = await withAbort(ctx.abort, () => executeLspRename(args2, ctx.directory, registry2));
+      return addDiagnostics(renamed, ctx, registry2);
     }
   });
 }
@@ -31276,6 +31511,7 @@ var init_rename_symbol = __esm(() => {
   init_debug_logger();
   init_lsp_registry();
   init_workspace_edit();
+  init_write_diagnostics();
   init_php_parser();
   z4 = tool.schema;
   CONTAINER_LIKE = new Set([
@@ -31313,14 +31549,14 @@ __export(exports_move_class, {
   moveClassTool: () => moveClassTool,
   moveClass: () => moveClass
 });
-import { existsSync as existsSync15, readFileSync as readFileSync13 } from "fs";
+import { existsSync as existsSync16, readFileSync as readFileSync14 } from "fs";
 import { readFile as readFilePromise5 } from "fs/promises";
-import { dirname as dirname9, isAbsolute as isAbsolute4, join as join15, relative as relative7, resolve as resolve15 } from "path";
+import { dirname as dirname9, isAbsolute as isAbsolute4, join as join15, relative as relative8, resolve as resolve15 } from "path";
 function findComposerJson(fromFile) {
   let dir = dirname9(resolve15(fromFile));
   for (let depth = 0;depth < 64; depth++) {
     const candidate = join15(dir, "composer.json");
-    if (existsSync15(candidate))
+    if (existsSync16(candidate))
       return candidate;
     const parent = dirname9(dir);
     if (parent === dir)
@@ -31330,7 +31566,7 @@ function findComposerJson(fromFile) {
   return null;
 }
 function readPsr4Mappings(composerJson) {
-  const raw = readFileSync13(composerJson, "utf-8");
+  const raw = readFileSync14(composerJson, "utf-8");
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -31368,7 +31604,7 @@ function namespaceFromComposer(sourcePath, targetPath) {
   }
   const projectRoot = dirname9(composerJson);
   const absoluteTarget = isAbsolute4(targetPath) ? targetPath : resolve15(targetPath);
-  const rel = relative7(projectRoot, absoluteTarget).replace(/\\/g, "/");
+  const rel = relative8(projectRoot, absoluteTarget).replace(/\\/g, "/");
   if (rel.startsWith("../") || rel === "..") {
     throw new Error(`Target path ${absoluteTarget} is outside the Composer project ${projectRoot}; cannot derive a namespace.`);
   }
@@ -31522,7 +31758,7 @@ async function moveClass(input2) {
       targetNamespace = namespaceFromComposer(absoluteSource, absoluteTarget);
       warnings.push(`Namespace '${targetNamespace}' derived from Composer PSR-4 mapping for ${absoluteTarget}`);
     }
-    if (existsSync15(absoluteTarget)) {
+    if (existsSync16(absoluteTarget)) {
       const existing = await readFilePromise5(absoluteTarget, "utf-8");
       if (existing.trim() !== "") {
         return {
@@ -31665,7 +31901,7 @@ __export(exports_change_route_path, {
   changeRoutePathTool: () => changeRoutePathTool,
   changeRoutePath: () => changeRoutePath
 });
-import { existsSync as existsSync16 } from "fs";
+import { existsSync as existsSync17 } from "fs";
 import { readFile as readFilePromise6, readdir, writeFile as writeFile2 } from "fs/promises";
 import { join as join16, resolve as resolve16 } from "path";
 function isRouteAttributeName(name2) {
@@ -31831,7 +32067,7 @@ async function changeRoutePath(input2, defaultDirectory) {
       try {
         if (!inProject(file2))
           throw new Error(outsideProjectHint(file2));
-        if (!existsSync16(file2))
+        if (!existsSync17(file2))
           throw new Error(`File not found: ${file2}`);
         const source = await readFilePromise6(file2, "utf-8");
         const result = await rewriteRoutePaths(source, input2.oldPath, input2.newPath, file2);
@@ -31913,8 +32149,8 @@ var init_change_route_path = __esm(() => {
 });
 
 // src/lib/rust-ssr.ts
-import { readFileSync as readFileSync14, readdirSync as readdirSync5, rmSync, writeFileSync as writeFileSync6 } from "fs";
-import { join as join17, relative as relative8 } from "path";
+import { readFileSync as readFileSync15, readdirSync as readdirSync5, rmSync, writeFileSync as writeFileSync6 } from "fs";
+import { join as join17, relative as relative9 } from "path";
 function rustAnalyzerAvailable() {
   return Bun.which(RUST_ANALYZER_COMMAND) !== null && probeSucceeds([RUST_ANALYZER_COMMAND, "--version"]);
 }
@@ -31922,20 +32158,20 @@ function stripErrorPrefix(line) {
   return line.replace(/^Error:\s*/, "").trim();
 }
 function firstRustDiagnostic(stderr) {
-  const lines = stderr.replace(/\r\n/g, `
+  const lines2 = stderr.replace(/\r\n/g, `
 `).split(`
 `);
-  const panic = lines.find((line) => /thread .* panicked|panicked at/.test(line));
+  const panic = lines2.find((line) => /thread .* panicked|panicked at/.test(line));
   if (panic)
     return stripErrorPrefix(panic);
-  for (const line of lines) {
+  for (const line of lines2) {
     const text = line.trim();
     if (!text || /^Stack backtrace:/i.test(text))
       continue;
     if (/^(Error:|error:|can't )/.test(text))
       return stripErrorPrefix(text);
   }
-  for (const line of lines) {
+  for (const line of lines2) {
     const text = line.trim();
     if (!text || /^Stack backtrace:/i.test(text))
       continue;
@@ -31974,7 +32210,7 @@ function collectRustFiles(root, maxFiles = 50000, maxBytes = 64 * 1024 * 1024) {
           throw new Error(`More than ${maxFiles} Rust files found under ${root}`);
         }
         const path = join17(dir, entry.name);
-        const content = readFileSync14(path, "utf-8");
+        const content = readFileSync15(path, "utf-8");
         bytes += Buffer.byteLength(content, "utf8");
         if (bytes > maxBytes) {
           throw new Error(`Rust source snapshot exceeds ${maxBytes} bytes under ${root}`);
@@ -32100,7 +32336,7 @@ __export(exports_rust_ssr, {
   rustSsrTool: () => rustSsrTool,
   createRustSsrTool: () => createRustSsrTool
 });
-import { relative as relative9, resolve as resolve17 } from "path";
+import { relative as relative10, resolve as resolve17 } from "path";
 function toMessage(error62) {
   return error62 instanceof Error ? error62.message : String(error62);
 }
@@ -32202,7 +32438,7 @@ function createRustSsrTool(options = {}) {
           }, { available: true, error: "rust-analyzer-failed" });
         }
         const matches = located.matches.map((match) => ({
-          file: relative9(root, match.file),
+          file: relative10(root, match.file),
           line: match.line,
           text: match.text
         }));
@@ -32235,7 +32471,7 @@ var init_rust_ssr2 = __esm(() => {
 });
 
 // src/lib/framework/detect.ts
-import { existsSync as existsSync17, statSync as statSync8 } from "fs";
+import { existsSync as existsSync18, statSync as statSync8 } from "fs";
 import { dirname as dirname10, join as join18, resolve as resolve18 } from "path";
 function isDirectory3(path) {
   try {
@@ -32258,10 +32494,10 @@ function detectFramework2(startPath) {
   let dir = startDir(startPath);
   for (;; ) {
     const composerPath = join18(dir, "composer.json");
-    if (existsSync17(composerPath)) {
+    if (existsSync18(composerPath)) {
       const composer = readComposer(dir);
       const consoleCandidate = join18(dir, "bin", "console");
-      const consolePath = existsSync17(consoleCandidate) ? consoleCandidate : null;
+      const consolePath = existsSync18(consoleCandidate) ? consoleCandidate : null;
       let framework = "none";
       if (composer) {
         if (composerHasPackage(composer, "shopware/core")) {
@@ -32290,11 +32526,11 @@ var init_detect3 = __esm(() => {
 });
 
 // src/lib/framework/console.ts
-import { existsSync as existsSync18 } from "fs";
+import { existsSync as existsSync19 } from "fs";
 import { dirname as dirname11 } from "path";
-function tail2(text, lines = TAIL_LINES2) {
+function tail2(text, lines2 = TAIL_LINES2) {
   const parts2 = text.split(/\r?\n/);
-  return parts2.slice(-lines).join(`
+  return parts2.slice(-lines2).join(`
 `).trim();
 }
 function failure2(reason, message, extra = {}) {
@@ -32311,7 +32547,7 @@ function withTimeout(promise2, timeoutMs) {
   });
 }
 async function runConsole(consolePath, args2, options = {}) {
-  if (!consolePath || !existsSync18(consolePath)) {
+  if (!consolePath || !existsSync19(consolePath)) {
     return failure2("console-unavailable", `No bin/console found at ${consolePath ?? "(none)"}`, {
       hint: "Run composer install or check the project root."
     });
@@ -32410,8 +32646,8 @@ var init_console = __esm(() => {
 });
 
 // src/lib/framework/symfony-static.ts
-import { existsSync as existsSync19, readFileSync as readFileSync15, readdirSync as readdirSync6 } from "fs";
-import { join as join19, relative as relative10 } from "path";
+import { existsSync as existsSync20, readFileSync as readFileSync16, readdirSync as readdirSync6 } from "fs";
+import { join as join19, relative as relative11 } from "path";
 function isPlainObject3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -32499,11 +32735,11 @@ function serviceFiles(root) {
   const configDir = join19(root, "config");
   for (const name2 of ["services.yaml", "services.yml", "services.xml"]) {
     const path = join19(configDir, name2);
-    if (existsSync19(path))
+    if (existsSync20(path))
       files.push(path);
   }
   const nested = join19(configDir, "services");
-  if (existsSync19(nested))
+  if (existsSync20(nested))
     walkFiles(nested, /\.(ya?ml|xml)$/i, files);
   return files;
 }
@@ -32538,7 +32774,7 @@ function servicesFromYaml(text, file2, root) {
       decorates: typeof def.decorates === "string" ? def.decorates : undefined,
       tags: normalizeTags(def.tags),
       arguments: normalizeArguments(def.arguments),
-      file: relative10(root, file2)
+      file: relative11(root, file2)
     });
   }
   return services;
@@ -32601,7 +32837,7 @@ function servicesFromXml(text, file2, root) {
       decorates: attributes.decorates,
       tags,
       arguments: args2,
-      file: relative10(root, file2)
+      file: relative11(root, file2)
     });
   }
   return services;
@@ -32611,7 +32847,7 @@ function readStaticServices(root) {
   for (const file2 of serviceFiles(root)) {
     let text;
     try {
-      text = readFileSync15(file2, "utf8");
+      text = readFileSync16(file2, "utf8");
     } catch {
       continue;
     }
@@ -32799,7 +33035,7 @@ async function collectStaticListeners(root) {
   for (const file2 of phpFiles) {
     let source;
     try {
-      source = readFileSync15(file2, "utf8");
+      source = readFileSync16(file2, "utf8");
     } catch {
       continue;
     }
@@ -32816,7 +33052,7 @@ var init_symfony_static = __esm(() => {
 });
 
 // src/lib/framework/symfony-services.ts
-import { existsSync as existsSync20 } from "fs";
+import { existsSync as existsSync21 } from "fs";
 function isPlainObject4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -32975,7 +33211,7 @@ async function lookupSymfonyServices(options) {
       hint: "Pass a service id/class, a partial id, or tag:<name>."
     };
   }
-  if (options.consolePath && existsSync20(options.consolePath)) {
+  if (options.consolePath && existsSync21(options.consolePath)) {
     const runtime = await runConsoleJson(options.consolePath, ["debug:container"], {
       cwd: options.root,
       runner: options.runner,
@@ -33061,7 +33297,7 @@ var init_symfony_service = __esm(() => {
 });
 
 // src/lib/framework/symfony-events.ts
-import { existsSync as existsSync21 } from "fs";
+import { existsSync as existsSync22 } from "fs";
 function isPlainObject5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -33179,7 +33415,7 @@ async function lookupSymfonyEvents(options) {
       hint: "Pass an event name, e.g. kernel.request."
     };
   }
-  if (options.consolePath && existsSync21(options.consolePath)) {
+  if (options.consolePath && existsSync22(options.consolePath)) {
     const runtime = await runConsoleJson(options.consolePath, ["debug:event-dispatcher"], {
       cwd: options.root,
       runner: options.runner,
@@ -33550,7 +33786,7 @@ var init_scanner = __esm(() => {
 });
 
 // src/lib/twig/resolver.ts
-import { existsSync as existsSync22, readFileSync as readFileSync16, readdirSync as readdirSync7 } from "fs";
+import { existsSync as existsSync23, readFileSync as readFileSync17, readdirSync as readdirSync7 } from "fs";
 import { isAbsolute as isAbsolute5, join as join20, resolve as resolve19 } from "path";
 function isPlainObject6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33613,11 +33849,11 @@ function readStaticTwigConfig(root) {
     join20(root, "config", "packages", "twig.yml")
   ];
   for (const path of candidates) {
-    if (!existsSync22(path))
+    if (!existsSync23(path))
       continue;
     let text;
     try {
-      text = readFileSync16(path, "utf8");
+      text = readFileSync17(path, "utf8");
     } catch {
       continue;
     }
@@ -33667,7 +33903,7 @@ function staticLoaders(root, reason) {
       }
     }
     const templates = join20(root, "templates");
-    if (existsSync22(templates))
+    if (existsSync23(templates))
       paths.push(templates);
   } catch {}
   return {
@@ -33681,7 +33917,7 @@ function staticLoaders(root, reason) {
 async function resolveLoaderPaths(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync22(consolePath)) {
+    if (consolePath && existsSync23(consolePath)) {
       const runtime = await runConsoleJson(consolePath, ["debug:twig"], {
         cwd: root,
         runner: options.runner,
@@ -33703,7 +33939,7 @@ async function resolveLoaderPaths(options) {
 }
 function vendorCandidates(root, segments) {
   const vendor = join20(root, "vendor");
-  if (!existsSync22(vendor))
+  if (!existsSync23(vendor))
     return [];
   const found = [];
   let scanned = 0;
@@ -33730,7 +33966,7 @@ function vendorCandidates(root, segments) {
       const packageDir = join20(vendorDir, packageName);
       for (const sub of ["Resources/views", "templates"]) {
         const base = join20(packageDir, ...splitSegments(sub));
-        if (!existsSync22(base))
+        if (!existsSync23(base))
           continue;
         const candidate = join20(base, ...segments);
         if (!found.includes(candidate))
@@ -33746,7 +33982,7 @@ function resolveTemplate(name2, loaders, root) {
     const resolved = resolve19(path);
     if (candidates.some((candidate) => candidate.path === resolved))
       return;
-    candidates.push({ path: resolved, kind, exists: existsSync22(resolved) });
+    candidates.push({ path: resolved, kind, exists: existsSync23(resolved) });
   };
   try {
     if (name2.startsWith("@") && name2.includes("/")) {
@@ -33766,7 +34002,7 @@ function resolveTemplate(name2, loaders, root) {
       const segments = splitSegments(name2);
       if (segments.length > 0) {
         const templatesPath = join20(root, "templates", ...segments);
-        if (existsSync22(templatesPath))
+        if (existsSync23(templatesPath))
           push(templatesPath, "loader");
         for (const loaderPath of loaders.paths)
           push(join20(loaderPath, ...segments), "loader");
@@ -33778,7 +34014,7 @@ function resolveTemplate(name2, loaders, root) {
 }
 function scanFile(path, tagMap, knownTagPrefixes) {
   try {
-    return scanTwig(readFileSync16(path, "utf8"), { tagMap, knownTagPrefixes });
+    return scanTwig(readFileSync17(path, "utf8"), { tagMap, knownTagPrefixes });
   } catch {
     return null;
   }
@@ -33872,8 +34108,8 @@ var init_resolver = __esm(() => {
 });
 
 // src/lib/twig/blocks.ts
-import { existsSync as existsSync23, readFileSync as readFileSync17, readdirSync as readdirSync8 } from "fs";
-import { join as join21, relative as relative11, resolve as resolve20 } from "path";
+import { existsSync as existsSync24, readFileSync as readFileSync18, readdirSync as readdirSync8 } from "fs";
+import { join as join21, relative as relative12, resolve as resolve20 } from "path";
 function normalizeLimit4(value) {
   if (typeof value !== "number" || !Number.isFinite(value))
     return DEFAULT_LIMIT3;
@@ -33907,7 +34143,7 @@ function walkTwigFiles(base, out2, seen, state) {
     const resolved = resolve20(full);
     if (seen.has(resolved))
       continue;
-    if (out2.length >= MAX_FILES) {
+    if (out2.length >= MAX_FILES2) {
       state.truncated = true;
       return;
     }
@@ -33922,7 +34158,7 @@ function collectTwigFiles(root, loaders) {
   for (const base of bases) {
     if (state.truncated)
       break;
-    if (existsSync23(base))
+    if (existsSync24(base))
       walkTwigFiles(base, state.paths, seen, state);
   }
   return state;
@@ -33930,14 +34166,14 @@ function collectTwigFiles(root, loaders) {
 function templateName(path, root, loaders) {
   const templatesRoot = join21(root, "templates");
   if (path.startsWith(templatesRoot + "/") || path === templatesRoot) {
-    return toSlashes(relative11(templatesRoot, path));
+    return toSlashes(relative12(templatesRoot, path));
   }
   for (const base of loaders.paths) {
     if (path.startsWith(base + "/") || path === base) {
-      return toSlashes(relative11(base, path));
+      return toSlashes(relative12(base, path));
     }
   }
-  return toSlashes(relative11(root, path));
+  return toSlashes(relative12(root, path));
 }
 function overrideInfo(path, root) {
   const prefix = toSlashes(join21(root, "templates", "bundles")) + "/";
@@ -33989,7 +34225,7 @@ function buildBlockChain(blockName2, loaders, root, options = {}) {
   for (const [path, name2] of scanned) {
     let source;
     try {
-      source = readFileSync17(path, "utf8");
+      source = readFileSync18(path, "utf8");
     } catch {
       continue;
     }
@@ -34066,7 +34302,7 @@ function buildBlockChain(blockName2, loaders, root, options = {}) {
     unknownTags
   };
 }
-var DEFAULT_LIMIT3 = 50, MAX_LIMIT3 = 1000, MAX_FILES = 2000, SKIP_DIRS4;
+var DEFAULT_LIMIT3 = 50, MAX_LIMIT3 = 1000, MAX_FILES2 = 2000, SKIP_DIRS4;
 var init_blocks = __esm(() => {
   init_scanner();
   init_resolver();
@@ -34074,7 +34310,7 @@ var init_blocks = __esm(() => {
 });
 
 // src/lib/twig/custom-tags.ts
-import { existsSync as existsSync24, readFileSync as readFileSync18, readdirSync as readdirSync9 } from "fs";
+import { existsSync as existsSync25, readFileSync as readFileSync19, readdirSync as readdirSync9 } from "fs";
 import { join as join22 } from "path";
 function normalizeMaxFiles(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -34087,7 +34323,7 @@ function shortName(value) {
   return parts2[parts2.length - 1] ?? value;
 }
 function walkPhpFiles(base, state, maxFiles) {
-  if (!existsSync24(base))
+  if (!existsSync25(base))
     return;
   let entries;
   try {
@@ -34210,7 +34446,7 @@ async function discoverCustomTags(options) {
     for (const file2 of state.files) {
       let source;
       try {
-        source = readFileSync18(file2, "utf8");
+        source = readFileSync19(file2, "utf8");
       } catch {
         state.unreadable = true;
         continue;
@@ -34266,7 +34502,7 @@ var init_custom_tags = __esm(() => {
 });
 
 // src/lib/shopware/plugins.ts
-import { existsSync as existsSync25, readFileSync as readFileSync19, readdirSync as readdirSync10 } from "fs";
+import { existsSync as existsSync26, readFileSync as readFileSync20, readdirSync as readdirSync10 } from "fs";
 import { isAbsolute as isAbsolute6, join as join23, resolve as resolve21 } from "path";
 function isPlainObject7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -34340,11 +34576,11 @@ function headerColumns(header) {
   return found;
 }
 function parseTextPlugins(text) {
-  const lines = text.split(/\r?\n/);
+  const lines2 = text.split(/\r?\n/);
   let headerIndex = -1;
   let columns = null;
-  for (let index = 0;index < lines.length; index++) {
-    const candidate = headerColumns(lines[index]);
+  for (let index = 0;index < lines2.length; index++) {
+    const candidate = headerColumns(lines2[index]);
     if (candidate) {
       headerIndex = index;
       columns = candidate;
@@ -34354,8 +34590,8 @@ function parseTextPlugins(text) {
   if (!columns || headerIndex < 0)
     return null;
   const plugins = [];
-  for (let index = headerIndex + 1;index < lines.length; index++) {
-    const line = lines[index];
+  for (let index = headerIndex + 1;index < lines2.length; index++) {
+    const line = lines2[index];
     if (line.trim().length === 0)
       continue;
     if (/^[-+|=\s]+$/.test(line))
@@ -34395,7 +34631,7 @@ function parsePluginList(text) {
 }
 function readJsonFile(path) {
   try {
-    return JSON.parse(readFileSync19(path, "utf8"));
+    return JSON.parse(readFileSync20(path, "utf8"));
   } catch {
     return null;
   }
@@ -34418,7 +34654,7 @@ function xmlTag(text, tag) {
 }
 function discoverApps(root) {
   const base = join23(root, "custom", "apps");
-  if (!existsSync25(base))
+  if (!existsSync26(base))
     return { plugins: [], incomplete: false };
   const entries = sortedDirs(base);
   let incomplete = entries.truncated;
@@ -34426,11 +34662,11 @@ function discoverApps(root) {
   for (const dirName of entries.dirs) {
     const dir = join23(base, dirName);
     const manifestPath = join23(dir, "manifest.xml");
-    if (!existsSync25(manifestPath))
+    if (!existsSync26(manifestPath))
       continue;
     let text;
     try {
-      text = readFileSync19(manifestPath, "utf8");
+      text = readFileSync20(manifestPath, "utf8");
     } catch {
       incomplete = true;
       continue;
@@ -34453,7 +34689,7 @@ function discoverStaticPlugins(root) {
   let incomplete = false;
   for (const rel of ["custom/plugins", "custom/static-plugins"]) {
     const base = join23(root, ...rel.split("/"));
-    if (!existsSync25(base))
+    if (!existsSync26(base))
       continue;
     const entries = sortedDirs(base);
     if (entries.truncated)
@@ -34461,7 +34697,7 @@ function discoverStaticPlugins(root) {
     for (const dirName of entries.dirs) {
       const dir = join23(base, dirName);
       const composerPath = join23(dir, "composer.json");
-      if (!existsSync25(composerPath))
+      if (!existsSync26(composerPath))
         continue;
       const composer = readJsonFile(composerPath);
       if (!isPlainObject7(composer)) {
@@ -34510,7 +34746,7 @@ function resolvePluginPaths(plugins, root) {
 async function listPlugins(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync25(consolePath)) {
+    if (consolePath && existsSync26(consolePath)) {
       let lastReason;
       let invalidJsonSeen = false;
       for (const args2 of PLUGIN_COMMANDS) {
@@ -34557,7 +34793,7 @@ var init_plugins = __esm(() => {
 });
 
 // src/lib/shopware/themes.ts
-import { existsSync as existsSync26, readFileSync as readFileSync20, readdirSync as readdirSync11 } from "fs";
+import { existsSync as existsSync27, readFileSync as readFileSync21, readdirSync as readdirSync11 } from "fs";
 import { dirname as dirname12, join as join24, resolve as resolve22 } from "path";
 function isPlainObject8(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -34583,7 +34819,7 @@ function sortedDirs2(base) {
 function readThemeJson(themePath) {
   let text;
   try {
-    text = readFileSync20(themePath, "utf8");
+    text = readFileSync21(themePath, "utf8");
   } catch {
     return null;
   }
@@ -34618,7 +34854,7 @@ function discoverThemeFiles(root) {
       capped = true;
       return;
     }
-    if (!existsSync26(themePath))
+    if (!existsSync27(themePath))
       return;
     const key = resolve22(themePath);
     if (seen.has(key))
@@ -34763,7 +34999,7 @@ async function runSql(consolePath, root, runner, sql) {
 async function listThemes(options) {
   const { root, consolePath } = options;
   try {
-    if (consolePath && existsSync26(consolePath)) {
+    if (consolePath && existsSync27(consolePath)) {
       const themeQuery = await runSql(consolePath, root, options.runner, THEME_SQL);
       if (!themeQuery.ok)
         return staticThemeResult(root, themeQuery.reason);
@@ -34801,7 +35037,7 @@ async function listThemes(options) {
 }
 function firstExisting2(candidates) {
   for (const candidate of candidates) {
-    if (existsSync26(candidate))
+    if (existsSync27(candidate))
       return candidate;
   }
   return null;
@@ -35458,8 +35694,8 @@ var init_twig_blocks = __esm(() => {
 });
 
 // src/lib/shopware/plugin-report.ts
-import { existsSync as existsSync27, readFileSync as readFileSync21, readdirSync as readdirSync12 } from "fs";
-import { join as join25, relative as relative12, resolve as resolve23 } from "path";
+import { existsSync as existsSync28, readFileSync as readFileSync22, readdirSync as readdirSync12 } from "fs";
+import { join as join25, relative as relative13, resolve as resolve23 } from "path";
 function isPlainObject9(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -35472,21 +35708,21 @@ function toSlashes2(value) {
   return value.replace(/\\/g, "/");
 }
 function relPath(root, abs) {
-  return toSlashes2(relative12(root, abs));
+  return toSlashes2(relative13(root, abs));
 }
 function readLines(file2) {
   try {
-    return readFileSync21(file2, "utf8").split(/\r?\n/);
+    return readFileSync22(file2, "utf8").split(/\r?\n/);
   } catch {
     return null;
   }
 }
 function findLineContaining(file2, needle) {
-  const lines = readLines(file2);
-  if (!lines)
+  const lines2 = readLines(file2);
+  if (!lines2)
     return 1;
-  for (let index = 0;index < lines.length; index++) {
-    if (lines[index].includes(needle))
+  for (let index = 0;index < lines2.length; index++) {
+    if (lines2[index].includes(needle))
       return index + 1;
   }
   return 1;
@@ -35495,12 +35731,12 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function findClassLine(file2, className) {
-  const lines = readLines(file2);
-  if (!lines)
+  const lines2 = readLines(file2);
+  if (!lines2)
     return 1;
   const pattern = new RegExp(`\\bclass\\s+${escapeRegExp(className)}\\b`);
-  for (let index = 0;index < lines.length; index++) {
-    if (pattern.test(lines[index]))
+  for (let index = 0;index < lines2.length; index++) {
+    if (pattern.test(lines2[index]))
       return index + 1;
   }
   return 1;
@@ -35536,28 +35772,28 @@ function walkFiles2(base, match, state) {
 }
 function collectFiles(base, match) {
   const state = { files: [], capped: false };
-  if (existsSync27(base))
+  if (existsSync28(base))
     walkFiles2(base, match, state);
   return state;
 }
 function isThemePlugin(path) {
   if (!path)
     return false;
-  return existsSync27(join25(path, "src", "Resources", "theme.json")) || existsSync27(join25(path, "Resources", "theme.json"));
+  return existsSync28(join25(path, "src", "Resources", "theme.json")) || existsSync28(join25(path, "Resources", "theme.json"));
 }
 function readComposerVersion(pluginPath) {
   if (!pluginPath)
     return;
   let data;
   try {
-    data = JSON.parse(readFileSync21(join25(pluginPath, "composer.json"), "utf8"));
+    data = JSON.parse(readFileSync22(join25(pluginPath, "composer.json"), "utf8"));
   } catch {
     return;
   }
   if (!isPlainObject9(data))
     return;
-  const version2 = data.version;
-  return typeof version2 === "string" && version2.trim().length > 0 ? version2.trim() : undefined;
+  const version3 = data.version;
+  return typeof version3 === "string" && version3.trim().length > 0 ? version3.trim() : undefined;
 }
 function readPluginServices(pluginPath) {
   const bases = [pluginPath, join25(pluginPath, "src", "Resources")];
@@ -36151,8 +36387,8 @@ var init_sw6_plugin = __esm(() => {
 });
 
 // src/lib/shopware/theme-report.ts
-import { existsSync as existsSync28, readFileSync as readFileSync22 } from "fs";
-import { isAbsolute as isAbsolute7, join as join26, relative as relative13, resolve as resolve24 } from "path";
+import { existsSync as existsSync29, readFileSync as readFileSync23 } from "fs";
+import { isAbsolute as isAbsolute7, join as join26, relative as relative14, resolve as resolve24 } from "path";
 function isPlainObject10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -36160,7 +36396,7 @@ function toSlashes3(value) {
   return value.replace(/\\/g, "/");
 }
 function relPath2(root, abs) {
-  return toSlashes3(relative13(root, abs));
+  return toSlashes3(relative14(root, abs));
 }
 function findThemeByName(list, name2) {
   const needle = name2.trim().toLowerCase();
@@ -36249,7 +36485,7 @@ function collectThemeAssets(list, parentChain, root) {
     }
     let data;
     try {
-      data = JSON.parse(readFileSync22(join26(theme.path, "theme.json"), "utf8"));
+      data = JSON.parse(readFileSync23(join26(theme.path, "theme.json"), "utf8"));
     } catch {
       incomplete = true;
       continue;
@@ -36276,7 +36512,7 @@ function collectThemeAssets(list, parentChain, root) {
           entry: value,
           path: relPath2(root, abs),
           kind,
-          exists: existsSync28(abs)
+          exists: existsSync29(abs)
         });
       }
     }
@@ -36343,9 +36579,9 @@ function normalizeErrorPath(rawPath, root) {
   const abs = isAbsolute7(cleaned) ? cleaned : resolve24(root, cleaned);
   return relPath2(root, abs);
 }
-function nextNonEmpty(lines, start2) {
-  for (let index = start2;index < lines.length; index++) {
-    const value = lines[index].trim();
+function nextNonEmpty(lines2, start2) {
+  for (let index = start2;index < lines2.length; index++) {
+    const value = lines2[index].trim();
     if (value.length > 0)
       return value;
   }
@@ -36353,8 +36589,8 @@ function nextNonEmpty(lines, start2) {
 }
 function parseScssErrors(output2, root, options = {}) {
   const limit = normalizeScssLimit(options.limit);
-  const lines = stripAnsi2(output2 ?? "").split(/\r?\n/);
-  const errors3 = [];
+  const lines2 = stripAnsi2(output2 ?? "").split(/\r?\n/);
+  const errors4 = [];
   const seen = new Set;
   let truncated = false;
   const add = (rawPath, line, message, column) => {
@@ -36366,27 +36602,27 @@ function parseScssErrors(output2, root, options = {}) {
     if (seen.has(key))
       return;
     seen.add(key);
-    if (errors3.length >= limit || errors3.length >= MAX_SCSS_SCAN) {
+    if (errors4.length >= limit || errors4.length >= MAX_SCSS_SCAN) {
       truncated = true;
       return;
     }
     const error62 = { path, line, message: text };
     if (column !== undefined)
       error62.column = column;
-    errors3.push(error62);
+    errors4.push(error62);
   };
-  for (let index = 0;index < lines.length && errors3.length < MAX_SCSS_SCAN; index++) {
-    const line = lines[index];
+  for (let index = 0;index < lines2.length && errors4.length < MAX_SCSS_SCAN; index++) {
+    const line = lines2[index];
     const symfony = /\bIn\s+(.+?\.(?:scss|sass|css|less))\s+line\s+(\d+):\s*$/.exec(line);
     if (symfony) {
-      add(symfony[1], Number(symfony[2]), nextNonEmpty(lines, index + 1));
+      add(symfony[1], Number(symfony[2]), nextNonEmpty(lines2, index + 1));
       continue;
     }
     const webpack = /^\s*ERROR in\s+(.+?\.(?:scss|sass|css|less))\s+(\d+)(?::(\d+))?\s*(?::\s*(.+))?$/.exec(line);
     if (webpack) {
       const column = webpack[3] !== undefined ? Number(webpack[3]) : undefined;
       const sameLine = webpack[4];
-      const message = sameLine && sameLine.trim().length > 0 ? sameLine : nextNonEmpty(lines, index + 1);
+      const message = sameLine && sameLine.trim().length > 0 ? sameLine : nextNonEmpty(lines2, index + 1);
       add(webpack[1], Number(webpack[2]), message, column);
       continue;
     }
@@ -36397,11 +36633,11 @@ function parseScssErrors(output2, root, options = {}) {
       continue;
     }
   }
-  return { errors: errors3, truncated };
+  return { errors: errors4, truncated };
 }
 function compactMessage(message) {
-  const lines = message.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
-  return lines.slice(-COMPACT_MESSAGE_LINES).join(`
+  const lines2 = message.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+  return lines2.slice(-COMPACT_MESSAGE_LINES).join(`
 `).trim();
 }
 async function compileTheme(options) {
@@ -36432,9 +36668,9 @@ async function compileTheme(options) {
   }
   const combined = captured ? `${captured.stdout}
 ${captured.stderr}` : "";
-  const { errors: errors3, truncated } = parseScssErrors(combined, options.root);
-  if (errors3.length > 0) {
-    return { ok: false, command, errors: errors3, reason: result.reason, truncated };
+  const { errors: errors4, truncated } = parseScssErrors(combined, options.root);
+  if (errors4.length > 0) {
+    return { ok: false, command, errors: errors4, reason: result.reason, truncated };
   }
   return {
     ok: false,
@@ -36624,13 +36860,13 @@ var init_sw6_theme = __esm(() => {
       const result = await compileTheme({ root, consolePath, salesChannel, timeoutMs, runner });
       const totalErrors = result.errors.length;
       const shown = totalErrors > limit ? result.errors.slice(0, limit) : result.errors;
-      const errors3 = shown.map(formatScssError);
+      const errors4 = shown.map(formatScssError);
       const truncated = result.truncated || totalErrors > limit;
       logDebugEvent("sw6_theme.complete", {
         mode,
         root,
         ok: result.ok,
-        errors: errors3.length,
+        errors: errors4.length,
         truncated,
         ...result.reason ? { reason: result.reason } : {}
       });
@@ -36641,7 +36877,7 @@ var init_sw6_theme = __esm(() => {
           mode,
           ok: result.ok,
           command: result.command,
-          errors: errors3,
+          errors: errors4,
           truncated,
           ...result.reason ? { reason: result.reason } : {},
           ...result.message ? { message: result.message } : {},
@@ -36649,7 +36885,7 @@ var init_sw6_theme = __esm(() => {
         }),
         metadata: {
           ok: result.ok,
-          errors: errors3.length,
+          errors: errors4.length,
           ...result.reason ? { reason: result.reason } : {}
         }
       };
@@ -36658,7 +36894,7 @@ var init_sw6_theme = __esm(() => {
 });
 
 // src/lib/termlab/trace.ts
-import { readFileSync as readFileSync23 } from "fs";
+import { readFileSync as readFileSync24 } from "fs";
 function describeMods(mask) {
   return MOD_NAMES.filter(([bit]) => (mask & bit) !== 0).map(([, name2]) => name2);
 }
@@ -36821,7 +37057,7 @@ function parseTraceText(text) {
   return parseTrace(latin1ToBytes(text));
 }
 function readTraceFile(path) {
-  const buffer = readFileSync23(path);
+  const buffer = readFileSync24(path);
   return parseTrace(new Uint8Array(buffer));
 }
 var BOLD, DIM, ITALIC, UNDERLINED, SLOW_BLINK, RAPID_BLINK, REVERSED, HIDDEN, CROSSED_OUT, MOD_NAMES, TRACE_MAGIC = "TURBO_TUI_TRACE 1", HEADER_PATTERN, END_PATTERN, utf8Decoder, utf8FatalDecoder;
@@ -37795,13 +38031,13 @@ class TmuxSession {
     return { width: this.width, height: this.height, rows, raw: result.stdout };
   }
   normalizeRows(raw) {
-    const lines = raw.split(`
+    const lines2 = raw.split(`
 `);
-    if (lines.length > 0 && lines[lines.length - 1] === "")
-      lines.pop();
+    if (lines2.length > 0 && lines2[lines2.length - 1] === "")
+      lines2.pop();
     const rows = [];
     for (let index = 0;index < this.height; index++) {
-      const line = lines[index] ?? "";
+      const line = lines2[index] ?? "";
       rows.push(line.length >= this.width ? line : line + " ".repeat(this.width - line.length));
     }
     return rows;
@@ -38120,11 +38356,11 @@ function parseChecksumResponse(text) {
   return null;
 }
 function buildCells(text) {
-  const lines = text.split(`
+  const lines2 = text.split(`
 `);
-  if (lines.length > 1 && lines[lines.length - 1] === "")
-    lines.pop();
-  const rows = lines.map((line) => Array.from(line));
+  if (lines2.length > 1 && lines2[lines2.length - 1] === "")
+    lines2.pop();
+  const rows = lines2.map((line) => Array.from(line));
   const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
   const height = rows.length;
   const cells = new Array(width * height).fill(" ");
@@ -39966,7 +40202,7 @@ var init_diff = () => {};
 
 // src/lib/imagelab/png.ts
 import { inflateSync, deflateSync } from "zlib";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync24, writeFileSync as writeFileSync8 } from "fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync25, writeFileSync as writeFileSync8 } from "fs";
 import { dirname as dirname13 } from "path";
 function crc32(bytes, start2, end) {
   let c2 = 4294967295;
@@ -40440,8 +40676,8 @@ function writeImage(base, path, image) {
   return resolved;
 }
 function assertRectWithin(image, rect, what = "rect") {
-  const within = Number.isInteger(rect.x) && Number.isInteger(rect.y) && Number.isInteger(rect.width) && Number.isInteger(rect.height) && rect.x >= 0 && rect.y >= 0 && rect.width >= 1 && rect.height >= 1 && rect.x + rect.width <= image.width && rect.y + rect.height <= image.height;
-  if (!within) {
+  const within2 = Number.isInteger(rect.x) && Number.isInteger(rect.y) && Number.isInteger(rect.width) && Number.isInteger(rect.height) && rect.x >= 0 && rect.y >= 0 && rect.width >= 1 && rect.height >= 1 && rect.x + rect.width <= image.width && rect.y + rect.height <= image.height;
+  if (!within2) {
     throw new Error(`${what} ${rect.x},${rect.y} ${rect.width}x${rect.height} is outside the image bounds ` + `${image.width}x${image.height}`);
   }
 }
@@ -43363,9 +43599,9 @@ var require_keyword = __commonJS((exports) => {
       const passSchema = !(("compile" in def) && !$data || def.schema === false);
       gen.assign(valid, (0, codegen_1._)`${_await}${(0, code_1.callValidateCode)(cxt, validateRef, passCxt, passSchema)}`, def.modifying);
     }
-    function reportErrs(errors3) {
+    function reportErrs(errors4) {
       var _a4;
-      gen.if((0, codegen_1.not)((_a4 = def.valid) !== null && _a4 !== undefined ? _a4 : valid), errors3);
+      gen.if((0, codegen_1.not)((_a4 = def.valid) !== null && _a4 !== undefined ? _a4 : valid), errors4);
     }
   }
   exports.funcKeywordCode = funcKeywordCode;
@@ -44283,9 +44519,9 @@ var require_validation_error = __commonJS((exports) => {
   Object.defineProperty(exports, "__esModule", { value: true });
 
   class ValidationError extends Error {
-    constructor(errors3) {
+    constructor(errors4) {
       super("validation failed");
-      this.errors = errors3;
+      this.errors = errors4;
       this.ajv = this.validation = true;
     }
   }
@@ -44343,9 +44579,9 @@ var require_compile = __commonJS((exports) => {
     if (_sch)
       return _sch;
     const rootId = (0, resolve_1.getFullPath)(this.opts.uriResolver, sch.root.baseId);
-    const { es5, lines } = this.opts.code;
+    const { es5, lines: lines2 } = this.opts.code;
     const { ownProperties } = this.opts;
-    const gen = new codegen_1.CodeGen(this.scope, { es5, lines, ownProperties });
+    const gen = new codegen_1.CodeGen(this.scope, { es5, lines: lines2, ownProperties });
     let _ValidationError;
     if (sch.$async) {
       _ValidationError = gen.scopeValue("Error", {
@@ -45328,50 +45564,50 @@ var require_fast_uri = __commonJS((exports, module2) => {
     schemelessOptions.skipEscape = true;
     return serialize(resolved, schemelessOptions);
   }
-  function resolveComponent(base, relative14, options, skipNormalization) {
+  function resolveComponent(base, relative15, options, skipNormalization) {
     const target = {};
     if (!skipNormalization) {
       base = parse5(serialize(base, options), options);
-      relative14 = parse5(serialize(relative14, options), options);
+      relative15 = parse5(serialize(relative15, options), options);
     }
     options = options || {};
-    if (!options.tolerant && relative14.scheme) {
-      target.scheme = relative14.scheme;
-      target.userinfo = relative14.userinfo;
-      target.host = relative14.host;
-      target.port = relative14.port;
-      target.path = removeDotSegments(relative14.path || "");
-      target.query = relative14.query;
+    if (!options.tolerant && relative15.scheme) {
+      target.scheme = relative15.scheme;
+      target.userinfo = relative15.userinfo;
+      target.host = relative15.host;
+      target.port = relative15.port;
+      target.path = removeDotSegments(relative15.path || "");
+      target.query = relative15.query;
     } else {
-      if (relative14.userinfo !== undefined || relative14.host !== undefined || relative14.port !== undefined) {
-        target.userinfo = relative14.userinfo;
-        target.host = relative14.host;
-        target.port = relative14.port;
-        target.path = removeDotSegments(relative14.path || "");
-        target.query = relative14.query;
+      if (relative15.userinfo !== undefined || relative15.host !== undefined || relative15.port !== undefined) {
+        target.userinfo = relative15.userinfo;
+        target.host = relative15.host;
+        target.port = relative15.port;
+        target.path = removeDotSegments(relative15.path || "");
+        target.query = relative15.query;
       } else {
-        if (!relative14.path) {
+        if (!relative15.path) {
           target.path = base.path;
-          if (relative14.query !== undefined) {
-            target.query = relative14.query;
+          if (relative15.query !== undefined) {
+            target.query = relative15.query;
           } else {
             target.query = base.query;
           }
         } else {
-          if (relative14.path[0] === "/") {
-            target.path = removeDotSegments(relative14.path);
+          if (relative15.path[0] === "/") {
+            target.path = removeDotSegments(relative15.path);
           } else {
             const baseHasAuthority = base.userinfo !== undefined || base.host !== undefined || base.port !== undefined;
             if (baseHasAuthority && !base.path) {
-              target.path = "/" + relative14.path;
+              target.path = "/" + relative15.path;
             } else if (!base.path) {
-              target.path = relative14.path;
+              target.path = relative15.path;
             } else {
-              target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative14.path;
+              target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative15.path;
             }
             target.path = base.scheme === undefined && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
           }
-          target.query = relative14.query;
+          target.query = relative15.query;
         }
         target.userinfo = base.userinfo;
         target.host = base.host;
@@ -45379,7 +45615,7 @@ var require_fast_uri = __commonJS((exports, module2) => {
       }
       target.scheme = base.scheme;
     }
-    target.fragment = relative14.fragment;
+    target.fragment = relative15.fragment;
     return target;
   }
   function equal(uriA, uriB, options) {
@@ -45818,8 +46054,8 @@ var require_core = __commonJS((exports) => {
       this._loading = {};
       this._cache = new Map;
       opts = this.opts = { ...opts, ...requiredOptions(opts) };
-      const { es5, lines } = this.opts.code;
-      this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines });
+      const { es5, lines: lines2 } = this.opts.code;
+      this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines: lines2 });
       this.logger = getLogger(opts.logger);
       const formatOpt = opts.validateFormats;
       opts.validateFormats = false;
@@ -46077,10 +46313,10 @@ var require_core = __commonJS((exports) => {
       this.formats[name2] = format;
       return this;
     }
-    errorsText(errors3 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
-      if (!errors3 || errors3.length === 0)
+    errorsText(errors4 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
+      if (!errors4 || errors4.length === 0)
         return "No errors";
-      return errors3.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
+      return errors4.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
     }
     $dataMetaSchema(metaSchema, keywordsJsonPointers) {
       const rules = this.RULES.all;
@@ -47338,13 +47574,13 @@ var require_additionalProperties = __commonJS((exports) => {
           }
         }
       }
-      function applyAdditionalSchema(key, valid, errors3) {
+      function applyAdditionalSchema(key, valid, errors4) {
         const subschema = {
           keyword: "additionalProperties",
           dataProp: key,
           dataPropType: util_1.Type.Str
         };
-        if (errors3 === false) {
+        if (errors4 === false) {
           Object.assign(subschema, {
             compositeRule: true,
             createErrors: false,
@@ -50196,9 +50432,9 @@ var require_keyword2 = __commonJS((exports) => {
       const passSchema = !(("compile" in def) && !$data || def.schema === false);
       gen.assign(valid, (0, codegen_1._)`${_await}${(0, code_1.callValidateCode)(cxt, validateRef, passCxt, passSchema)}`, def.modifying);
     }
-    function reportErrs(errors3) {
+    function reportErrs(errors4) {
       var _a4;
-      gen.if((0, codegen_1.not)((_a4 = def.valid) !== null && _a4 !== undefined ? _a4 : valid), errors3);
+      gen.if((0, codegen_1.not)((_a4 = def.valid) !== null && _a4 !== undefined ? _a4 : valid), errors4);
     }
   }
   exports.funcKeywordCode = funcKeywordCode;
@@ -51074,9 +51310,9 @@ var require_validation_error2 = __commonJS((exports) => {
   Object.defineProperty(exports, "__esModule", { value: true });
 
   class ValidationError extends Error {
-    constructor(errors3) {
+    constructor(errors4) {
       super("validation failed");
-      this.errors = errors3;
+      this.errors = errors4;
       this.ajv = this.validation = true;
     }
   }
@@ -51134,9 +51370,9 @@ var require_compile2 = __commonJS((exports) => {
     if (_sch)
       return _sch;
     const rootId = (0, resolve_1.getFullPath)(this.opts.uriResolver, sch.root.baseId);
-    const { es5, lines } = this.opts.code;
+    const { es5, lines: lines2 } = this.opts.code;
     const { ownProperties } = this.opts;
-    const gen = new codegen_1.CodeGen(this.scope, { es5, lines, ownProperties });
+    const gen = new codegen_1.CodeGen(this.scope, { es5, lines: lines2, ownProperties });
     let _ValidationError;
     if (sch.$async) {
       _ValidationError = gen.scopeValue("Error", {
@@ -51460,8 +51696,8 @@ var require_core3 = __commonJS((exports) => {
       this._loading = {};
       this._cache = new Map;
       opts = this.opts = { ...opts, ...requiredOptions(opts) };
-      const { es5, lines } = this.opts.code;
-      this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines });
+      const { es5, lines: lines2 } = this.opts.code;
+      this.scope = new codegen_2.ValueScope({ scope: {}, prefixes: EXT_SCOPE_NAMES, es5, lines: lines2 });
       this.logger = getLogger(opts.logger);
       const formatOpt = opts.validateFormats;
       opts.validateFormats = false;
@@ -51719,10 +51955,10 @@ var require_core3 = __commonJS((exports) => {
       this.formats[name2] = format;
       return this;
     }
-    errorsText(errors3 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
-      if (!errors3 || errors3.length === 0)
+    errorsText(errors4 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
+      if (!errors4 || errors4.length === 0)
         return "No errors";
-      return errors3.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
+      return errors4.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
     }
     $dataMetaSchema(metaSchema, keywordsJsonPointers) {
       const rules = this.RULES.all;
@@ -52980,13 +53216,13 @@ var require_additionalProperties2 = __commonJS((exports) => {
           }
         }
       }
-      function applyAdditionalSchema(key, valid, errors3) {
+      function applyAdditionalSchema(key, valid, errors4) {
         const subschema = {
           keyword: "additionalProperties",
           dataProp: key,
           dataPropType: util_1.Type.Str
         };
-        if (errors3 === false) {
+        if (errors4 === false) {
           Object.assign(subschema, {
             compositeRule: true,
             createErrors: false,
@@ -53949,6 +54185,40 @@ var require_dist = __commonJS((exports, module2) => {
   exports.default = formatsPlugin;
 });
 
+// src/lib/known-arguments.ts
+var NAME_HINTS = {
+  cwd: ["directory"],
+  dir: ["directory"],
+  file: ["file_path", "path"],
+  filePath: ["file_path", "path"],
+  file_path: ["path"],
+  path: ["file_path"],
+  max_results: ["limit"],
+  count: ["limit"],
+  timeout_ms: ["timeout_s"],
+  search: ["query"],
+  old: ["old_string"],
+  new: ["new_string"]
+};
+var NOTES = {
+  timeout_ms: "in seconds"
+};
+function assertKnownArguments(definition, rawArguments, alsoKnown = []) {
+  if (typeof rawArguments !== "object" || rawArguments === null)
+    return;
+  const declared = Object.keys(definition.args);
+  const known = [...new Set([...declared, ...alsoKnown])];
+  const problems = Object.keys(rawArguments).filter((key) => !known.includes(key)).map((key) => {
+    const hint = (Object.hasOwn(NAME_HINTS, key) ? NAME_HINTS[key] : []).find((name2) => declared.includes(name2));
+    const note = hint && Object.hasOwn(NOTES, key) ? ` (${NOTES[key]})` : "";
+    return `unknown argument "${key}"${hint ? `, did you mean "${hint}"?${note}` : ""}`;
+  });
+  if (problems.length === 0)
+    return;
+  const valid = known.length > 0 ? `Valid: ${known.join(", ")}.` : "It takes no arguments.";
+  throw new Error(`${problems.join("; ")}. ${valid} Nothing was run.`);
+}
+
 // src/mcp/adapter.ts
 init_dist();
 
@@ -53971,6 +54241,7 @@ function toInputSchema(definition) {
   return toJsonSchema(definition.args);
 }
 function parseToolInput(definition, rawArguments) {
+  assertKnownArguments(definition, rawArguments);
   const schema = tool.schema.object(definition.args);
   return schema.parse(rawArguments ?? {});
 }
@@ -56987,7 +57258,7 @@ class Server extends Protocol {
 
 // src/mcp/server.ts
 var SERVER_NAME = "four-mcp-supertools";
-var SERVER_VERSION = package_default.version;
+var SERVER_VERSION = version2;
 var defaultLogger = (level, message) => {
   process.stderr.write(`four-mcp-supertools-mcp: ${level}: ${message}
 `);

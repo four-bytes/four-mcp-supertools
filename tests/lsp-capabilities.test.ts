@@ -37,7 +37,9 @@ describe('a server that fails to start', () => {
     writeFileSync(script, `#!/bin/sh\necho x >> ${log}\nexit 1\n`, { mode: 0o755 });
     const file = join(dir, 'a.zz');
     writeFileSync(file, '');
-    const registry = new LspRegistry([{ command: [script], languageId: 'zz', extensions: ['.zz'] }]);
+    const registry = new LspRegistry([
+      { command: [script], languageId: 'zz', extensions: ['.zz'] },
+    ]);
 
     const first = registry.resolveServer(file);
     await first?.client.started();

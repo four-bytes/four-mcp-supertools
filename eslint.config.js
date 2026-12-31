@@ -20,6 +20,9 @@ export default tseslint.config(
       globals: {
         AbortController: 'readonly',
         AbortSignal: 'readonly',
+        NodeJS: 'readonly',
+        ReadableStream: 'readonly',
+        performance: 'readonly',
         console: 'readonly',
         process: 'readonly',
         Buffer: 'readonly',

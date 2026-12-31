@@ -120,9 +120,13 @@ describe('diagnosticsAfterWrite', () => {
       diagnosedUris: () => [lost],
       getDiagnostics: () => [error('old')],
     } as unknown as LspClient;
-    const text = await diagnosticsAfterWrite([file], { directory: root }, {
-      resolveServer: () => ({ client: stale, languageId: 'typescript' }),
-    });
+    const text = await diagnosticsAfterWrite(
+      [file],
+      { directory: root },
+      {
+        resolveServer: () => ({ client: stale, languageId: 'typescript' }),
+      }
+    );
     expect(closed).toEqual([lost]);
     expect(text).not.toContain('lost.ts');
   });
