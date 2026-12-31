@@ -6,8 +6,9 @@ import type { ModuleDefinition } from '../lib/modules/registry';
 export const doctrineModule: ModuleDefinition = {
   id: 'doctrine',
   requires: ['symfony'],
-  tools: async () => {
-    const { entityDescribeTool } = await import('../tools/entity-describe');
-    return { entity_describe: entityDescribeTool };
+  tools: async (ctx) => {
+    const { createEntityDescribeTool } = await import('../tools/entity-describe');
+    const shopware = ctx.modules.includes('shopware');
+    return { entity_describe: createEntityDescribeTool({ shopware }) };
   },
 };

@@ -54,6 +54,8 @@ The LSP registry pools one client per (server, canonical project root), resolves
 - `entity_describe` — fields, types, flags, associations with owning/inverse side, table and indexes of one entity, found by class, short name or table. Runtime `doctrine:mapping:describe --format=json`; `#[ORM\…]` attribute fallback marked incomplete
 
 ### Shopware (2 tools)
+`entity_describe` (see Doctrine) also covers the DAL when the `shopware` module is active: `defineFields()` of an `EntityDefinition` plus the fields of `EntityExtension`s in `src/` and active plugins, each marked with its origin; read from source
+
 - `sw6_plugin` — Shopware 6 plugins. `mode: list` reports state and load order; `mode: overview` lists what one plugin registers (services, scheduled tasks, subscribers, entities, migrations, admin modules, Twig overrides) with `path:line` and a `sw6_theme` pointer for theme plugins; `mode: lifecycle` plans or runs the console sequence (`plugin:install|activate|deactivate|update|uninstall|refresh` + `cache:clear`, plus `theme:compile` for theme state changes). Lifecycle is a dry run unless `confirm: true`; uninstall keeps user data unless `keepUserData: false`.
 - `sw6_theme` — Shopware 6 themes. `mode: list` reports the theme hierarchy with parent chains and sales-channel assignments; `mode: resolve` returns the effective view chain plus declared style/script assets (most-specific first) for one theme or a sales channel; `mode: compile` runs `theme:compile` (idempotent, no confirm gate) and returns SCSS errors as `path:line[:col] message`, never raw output. `salesChannel` maps to `--only=<id>` (Shopware 6.5+) for compile and to the bound theme for resolve; `timeoutMs` is clamped to 1000…900000
 

@@ -170,6 +170,11 @@ All three call `bin/console` (`debug:container` / `debug:event-dispatcher` /
 
 ### Shopware (2)
 
+With this module, `entity_describe` also reads Shopware DAL entities (by entity name or
+definition class): `defineFields()` plus the extension fields of the project and its plugins,
+each marked with its origin. An inactive plugin is left out; without a console the state is
+reported as unknown.
+
 | Tool             | Description                                                                 |
 | ---------------- | --------------------------------------------------------------------------- |
 | **`sw6_plugin`** | Plugin state/load order, what a plugin registers, and the lifecycle sequence |
