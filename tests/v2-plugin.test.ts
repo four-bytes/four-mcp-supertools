@@ -112,7 +112,7 @@ describe('V2 tool registration', () => {
 
     const v1Names = Object.keys(await buildToolMap({}, { directory: phpFixture })).sort();
     expect(registered.map((tool) => tool.name).sort()).toEqual(v1Names);
-    expect(registered.length).toBe(21);
+    expect(registered.length).toBe(22);
   });
 
   it('publishes object JSON Schemas without the $schema dialect marker', async () => {
@@ -125,7 +125,7 @@ describe('V2 tool registration', () => {
       ).sort();
       expect(registered.map((tool) => tool.name).sort()).toEqual(v1Names);
       if (Object.keys(options).length === 0) {
-        expect(registered.length).toBe(21);
+        expect(registered.length).toBe(22);
       }
 
       for (const tool of registered) {
@@ -150,7 +150,7 @@ describe('V2 tool registration', () => {
     } as never);
 
     const v1Names = Object.keys(hooks.tool ?? {}).sort();
-    expect(v1Names.length).toBe(21);
+    expect(v1Names.length).toBe(22);
     expect(registered.map((tool) => tool.name).sort()).toEqual(v1Names);
   });
 

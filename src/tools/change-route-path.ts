@@ -8,6 +8,7 @@ import { tool } from '@opencode-ai/plugin';
 import type { Node, Tree } from 'web-tree-sitter';
 import { logDebugEvent } from '../lib/debug-logger';
 import { namedChildren, nodeText, parsePhpStrict, walkNodes } from '../lib/php-parser';
+import { createPlan, type PlannedChange } from '../lib/php-plan';
 import { outsideProjectHint, projectFilter } from '../lib/project-boundary';
 
 const z = tool.schema;
@@ -48,6 +49,8 @@ export interface ChangeRoutePathOutput {
   failedFiles?: { file: string; error: string }[];
   warnings?: string[];
   error?: string;
+  /** Set by a preview that would change something: apply_plan writes it. */
+  plan?: string;
 }
 
 interface RouteTarget {
@@ -195,6 +198,15 @@ async function collectPhpFiles(root: string, maxFiles: number): Promise<ScanResu
   return { files, truncated };
 }
 
+/** Rewriting another encoding as UTF-8 would damage it, so such a file is refused. */
+function decodeUtf8(content: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content);
+  } catch {
+    throw new Error('not UTF-8, left unchanged');
+  }
+}
+
 /**
  * Project-wide `#[Route()]` path rewrite. The scan is explicit and bounded by
  * `maxFiles`; `files` replaces the walk with an explicit list.
@@ -248,17 +260,20 @@ export async function changeRoutePath(
     files = [...new Set(files)].sort((a, b) => a.localeCompare(b));
     const scanned = files.length;
     let changedFiles = 0;
+    const planned: PlannedChange[] = [];
 
     for (const file of files) {
       try {
         if (!inProject(file)) throw new Error(outsideProjectHint(file));
         if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-        const source = await readFilePromise(file, 'utf-8');
+        const source = decodeUtf8(await readFilePromise(file));
         const result = await rewriteRoutePaths(source, input.oldPath, input.newPath, file);
         if (!result.changed) continue;
         // Never write output that no longer parses.
         await parsePhpStrict(result.output, file).then((tree) => tree.delete());
-        if (input.preview !== true) await writeFile(file, result.output, 'utf-8');
+        if (input.preview === true)
+          planned.push({ path: file, before: source, after: result.output });
+        else await writeFile(file, result.output, 'utf-8');
         changedFiles++;
         for (const change of result.changes) {
           changes.push({
@@ -279,6 +294,9 @@ export async function changeRoutePath(
       changedFiles,
       changes,
     };
+    // A preview with failures gives no plan: applying it would do only part of the change.
+    if (planned.length > 0 && failedFiles.length === 0) output.plan = createPlan(planned);
+    else if (planned.length > 0) warnings.push('No plan: fix the failed files or leave them out.');
     if (failedFiles.length > 0) output.failedFiles = failedFiles;
     if (warnings.length > 0) output.warnings = warnings;
     return output;
@@ -295,7 +313,7 @@ export async function changeRoutePath(
 
 export const changeRoutePathTool = tool({
   description:
-    'Change route paths in PHP #[Route()] attributes. AST-based via tree-sitter-php; only the path argument is rewritten (positional first argument or named `path:`), and only on an exact match. Scans the project recursively (skipping .git, node_modules, vendor, var/cache, .idea) and is bounded by maxFiles; an optional explicit `files` list replaces the scan. `preview` reports changes and writes nothing.',
+    'Change route paths in PHP #[Route()] attributes. AST-based via tree-sitter-php; only the path argument is rewritten (positional first argument or named `path:`), and only on an exact match. Scans the project recursively (skipping .git, node_modules, vendor, var/cache, .idea) and is bounded by maxFiles; an optional explicit `files` list replaces the scan. `preview` reports changes, writes nothing and returns a `plan` id that apply_plan writes.',
   args: {
     oldPath: z.string().describe('Exact route path to replace, e.g. /api/orders'),
     newPath: z.string().describe('Replacement route path'),
@@ -317,7 +335,7 @@ export const changeRoutePathTool = tool({
       .boolean()
       .optional()
       .default(false)
-      .describe('Report changes without writing any file'),
+      .describe('Report changes without writing any file; returns a plan for apply_plan'),
   },
   execute: async (args, ctx) => {
     const result = await changeRoutePath(args, ctx.directory);

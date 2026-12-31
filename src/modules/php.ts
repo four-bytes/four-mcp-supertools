@@ -12,17 +12,20 @@ export const phpModule: ModuleDefinition = {
       { createRenameSymbolTool },
       { moveClassTool },
       { changeRoutePathTool },
+      { applyPlanTool },
     ] = await Promise.all([
       import('../tools/extract-method'),
       import('../tools/rename-symbol'),
       import('../tools/move-class'),
       import('../tools/change-route-path'),
+      import('../tools/apply-plan'),
     ]);
     return {
       extract_method: extractMethodTool,
       rename_symbol: createRenameSymbolTool({ modules }),
       move_class: moveClassTool,
       change_route_path: changeRoutePathTool,
+      apply_plan: applyPlanTool,
     };
   },
 };

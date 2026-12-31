@@ -13,7 +13,8 @@ describe('AST refactoring tool registration', () => {
     expect(names).toContain('rename_symbol');
     expect(names).toContain('move_class');
     expect(names).toContain('change_route_path');
-    expect(names).toHaveLength(21);
+    expect(names).toContain('apply_plan');
+    expect(names).toHaveLength(22);
   });
 
   it('advertises structural rename, not semantic cross-file resolution', async () => {

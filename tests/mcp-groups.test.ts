@@ -49,9 +49,16 @@ describe('gate module split — auto mode unchanged', () => {
   it('keeps the PHP composer fixture at base + PHP refactoring tools', async () => {
     const tools = await buildToolMap(undefined, { directory: fixture('php/composer'), logger });
     expect(Object.keys(tools).sort()).toEqual(
-      [...BASE17, 'change_route_path', 'extract_method', 'move_class', 'rename_symbol'].sort()
+      [
+        ...BASE17,
+        'apply_plan',
+        'change_route_path',
+        'extract_method',
+        'move_class',
+        'rename_symbol',
+      ].sort()
     );
-    expect(Object.keys(tools)).toHaveLength(21);
+    expect(Object.keys(tools)).toHaveLength(22);
   });
 
   it('keeps the Go fixture at base + rename_symbol', async () => {

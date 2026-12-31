@@ -11,7 +11,7 @@
 - Test: `bun test`
 - Audit: `bun run audit:gate` (last gate step; fails on critical/high advisories; without a registry report it fails with `audit SKIPPED`, never passes)
 
-## Tool Stack (40 tools, grouped into modules)
+## Tool Stack (41 tools, grouped into modules)
 Module bundles: `core` (7 editing/meta tools), `gate` (4 quality-gate tools: `gate_run`, `gate_verify`, `lint_file`, `run_tests`), `search`, `lsp`, `php` (AST), plus `typescript` (requires `lsp`; tsc/Deno lint/check/test), `go`, `rust`, `symfony`, `doctrine` (`entity_describe`), `shopware`, `termlab` (terminal lab; tmux oracle, needs tmux for `term_run`/`trace_replay`/the `tmux` width model), `imagelab` (image lab; pure-TS PNG diff/sampling/compose, Sixel decode, WCAG contrast; opt-in unless golden PNG snapshots exist; no dependency on termlab/core). `gate` is separate from `core`; auto mode includes both, and opencode's tool set is unchanged. See `src/lib/modules/` and `src/modules/`.
 
 ### File Editing (2 tools)
@@ -82,11 +82,12 @@ Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, image
 ### Rust (1 tool)
 - `rust_ssr` — type-aware structural search via `rust-analyzer search`, from the nearest Cargo project; returns compact `path:line` matches. Runs `cargo check` with the project's build scripts (writes `target/`), so trusted projects only. `mode: replace` is disabled: a dry run could leave files changed. Failures map to `invalid-pattern`, `unresolved-pattern`, `no-project`, `internal-error`; returns `available:false` without rust-analyzer
 
-### AST / Refactoring (4 tools)
+### AST / Refactoring (5 tools)
 - `extract_method` — extract complete statements into a new method. Rejects partial statements, return/yield/goto, escaping break/continue, static `$this`, and values that escape
 - `rename_symbol` — rename a symbol. PHP: tree-sitter, one file, provably same-scope references (structural, NOT semantic cross-file resolution); variables require `line`. Go/Rust/TS/JS: LSP `prepareRename` + `rename`, applied atomically (needs `lsp` + the language module); `line` disambiguates, `preview`/`dry_run` preview without writing
 - `move_class` — move a class-like declaration; copies the source `declare()` block verbatim, copies referenced `use` imports, resolves the namespace from `composer.json` PSR-4 or an explicit `namespace`; never overwrites a non-empty target
 - `change_route_path` — rewrite `#[Route()]` path arguments (positional or `path:`) project-wide; AST-based, exact match only, preview writes nothing, capped by `maxFiles`
+- `apply_plan` — write exactly what a preview showed (`plan` id from `change_route_path`); writes nothing when a file changed since
 
 ## Architecture
 - Entry: `src/four-opencode-supertools.ts` — delegates to the module registry (`src/lib/modules/`) and registers the active tool bundles
@@ -96,7 +97,7 @@ Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, image
 - Modules: `src/modules/<id>.ts` — one definition per module (including `gate`), tools loaded lazily via dynamic import
 - Tools: `src/tools/` — one file per tool, all use `tool()` from `@opencode-ai/plugin`
 - Build: `scripts/build.ts` — `dist/four-opencode-supertools.js` (plugin, splitting), `dist/mcp.js` and `dist/cli.js` (self-contained single files, shebang + 0755), plus wasm copies
-- Lib: `src/lib/` — diff-parse.ts, debug-logger.ts, php-parser.ts (shared tree-sitter setup), rust-ssr.ts (rust-analyzer runner, search-match location mapping, `.rs` snapshots and dry-run restore), `twig/` (tolerant Twig scanner, loader/template resolver, block chain), `shopware/` (plugin load order, theme inheritance/view chain, plugin report/lifecycle), `termlab/` (trace parser, tmux oracle, SGR screen model, width models, checksum), `imagelab/` (PNG codec, raster/colour helpers, diff/regions, compose + 5x7 label font, Sixel decoder, palette sampling, WCAG contrast, golden-snapshot detection)
+- Lib: `src/lib/` — diff-parse.ts, debug-logger.ts, php-parser.ts (shared tree-sitter setup), php-plan.ts (preview/apply with file hashes), rust-ssr.ts (rust-analyzer runner, search-match location mapping, `.rs` snapshots and dry-run restore), `twig/` (tolerant Twig scanner, loader/template resolver, block chain), `shopware/` (plugin load order, theme inheritance/view chain, plugin report/lifecycle), `termlab/` (trace parser, tmux oracle, SGR screen model, width models, checksum), `imagelab/` (PNG codec, raster/colour helpers, diff/regions, compose + 5x7 label font, Sixel decoder, palette sampling, WCAG contrast, golden-snapshot detection)
 - Framework: `src/lib/framework/` — Symfony/Shopware detection, `bin/console` runner, and `.supertools.json` config
 - Tests: `tests/` — bun-native, including MCP group/args/live-stdio and CLI tests (spawn `src/mcp.ts` with bun, no built dist needed)
 
