@@ -1,0 +1,3 @@
+[test]
+# One temp folder per run, removed afterwards — see tests/tmp-root.ts.
+preload = ["./tests/tmp-root.ts"]

@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Tests no longer leave their folders in the temp directory (#211).
+
 - `change_route_path` previews return a `plan`; the new tool `apply_plan` writes exactly that, and
   nothing when a file changed in the meantime (#79).
 - `entity_describe` reads Shopware DAL entities, merged with the fields of `EntityExtension`s
