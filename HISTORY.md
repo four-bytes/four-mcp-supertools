@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `change_route_path` previews return a `plan`; the new tool `apply_plan` writes exactly that, and
+  nothing when a file changed in the meantime (#79).
 - `entity_describe` reads Shopware DAL entities, merged with the fields of `EntityExtension`s
   and their origin plugin (#96).
 - New tool `entity_describe` (`doctrine` module): one Doctrine entity in compact form, from the

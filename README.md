@@ -208,7 +208,7 @@ reported as unknown.
 | -------------- | -------------------------------------------------------------------------------------------------------- |
 | **`rust_ssr`** | Type-aware structural search via rust-analyzer: `path:line` matches (replace is disabled)                  |
 
-### AST / Refactoring (4)
+### AST / Refactoring (5)
 
 | Tool                | Description                                                                                  |
 | ------------------- | -------------------------------------------------------------------------------------------- |
@@ -216,6 +216,7 @@ reported as unknown.
 | **`rename_symbol`**  | Rename a symbol: PHP structural (one file) / Go·Rust·TS·JS via LSP, applied atomically |
 | **`move_class`**     | Move a class-like declaration, preserving declare blocks and referenced `use` imports         |
 | **`change_route_path`** | Rewrite `#[Route()]` path arguments project-wide, exact match only, preview writes nothing |
+| **`apply_plan`** | Write a preview's changes, only if the files are still as previewed |
 
 > `extract_method` and the PHP `rename_symbol` path are **pure**: they return the
 > generated content and never write to disk. The LSP `rename_symbol` path applies the
@@ -886,7 +887,11 @@ tree-sitter.
 - Zero matches is a normal no-op success. Each modified file is re-parsed before
   it is written; a file that cannot be parsed is reported in `failedFiles` and
   left untouched.
-- `preview: true` reports changes and writes nothing.
+- `preview: true` reports changes, writes nothing and returns a `plan` id.
+
+`apply_plan` with that id writes exactly the previewed content. It writes nothing when one of the files
+changed since, leads out of the project or would no longer parse; a plan works once and lives as long
+as the server.
 
 **Parameters:**
 
@@ -969,7 +974,7 @@ Tools are grouped into modules that are selected per project. Configure them in
 | `search`   | `sonar_search`                                | always on in auto mode                 |
 | `lsp`      | `file_outline`, `lsp_hover`, `lsp_references`, `lsp_code_action`, `lsp_diagnostics` | always on in auto mode |
 | `typescript` | `rename_symbol` (via LSP; tsc/Deno support lives in `lint_file`/`run_tests`) | `tsconfig.json`, `package.json`, `deno.json(c)` |
-| `php`      | `extract_method`, `rename_symbol`, `move_class`, `change_route_path` | `composer.json`                      |
+| `php`      | `extract_method`, `rename_symbol`, `move_class`, `change_route_path`, `apply_plan` | `composer.json`                      |
 | `go`       | `rename_symbol` (via LSP)                     | `go.mod`                               |
 | `rust`     | `rename_symbol` (via LSP), `rust_ssr`         | `Cargo.toml`                           |
 | `symfony`  | `symfony_service`, `symfony_events`, `twig_blocks` | `symfony/framework-bundle` in composer |
