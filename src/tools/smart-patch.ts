@@ -122,7 +122,9 @@ export const smartPatchTool = tool({
     logDebugEvent('smart_patch.complete', { file_path, hunks: hunks.length });
     return {
       title: `Patched ${file_path.split('/').pop()}`,
-      output: `Applied ${hunks.length} hunk(s) to ${file_path}` + (await diagnosticsAfterWrite([file_path], ctx)),
+      output:
+        `Applied ${hunks.length} hunk(s) to ${file_path}` +
+        (await diagnosticsAfterWrite([file_path], ctx)),
       metadata: { applied: true, hunks: hunks.length, offsets },
     };
   },

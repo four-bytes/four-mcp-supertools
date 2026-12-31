@@ -440,7 +440,8 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         const diagnostics = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
 
         // Held back as possibly about the text before, and nothing newer came.
-        unconfirmed = diagnostics.length > 0 && client.currentDiagnostics(uri) === null && !pulled.length;
+        unconfirmed =
+          diagnostics.length > 0 && client.currentDiagnostics(uri) === null && !pulled.length;
         entries = diagnostics.map((diagnostic) => ({ file: absFile, diagnostic }));
       }
 
