@@ -4,6 +4,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- The plugin bundle check moved from the gate of every change to the release flow (#206).
 - `bun install` works without access to non-public repositories: the Claude plugin check and sync scripts are self-contained again (#201).
 - The plugin bundle carries only the version of `package.json` (#199).
 

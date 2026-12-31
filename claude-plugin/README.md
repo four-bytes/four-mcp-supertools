@@ -161,9 +161,8 @@ verifies:
   `--groups auto` launch (`--groups`) and an extra `--root` launch
   (`args are exactly`).
 
-The repository's own gate (`.supertools.json` in the repo root) includes
-`bun run check:claude-plugin` as the `claude-plugin` step, so a stale bundle
-blocks the repo gate.
+The check belongs to the release flow, not to the repository gate: between two
+releases the committed bundle is older than the sources. See `RELEASE.md`.
 
 ## License
 
