@@ -84,7 +84,7 @@ line and the gate: [claude-plugin/README.md](claude-plugin/README.md).
 
 ## Tools
 
-The plugin registers up to **39 tools**, grouped into selectable modules (see
+The plugin registers up to **40 tools**, grouped into selectable modules (see
 [Modules](#modules)). The default `"modules": "auto"` registers every tool that
 applies to the project — 24 for a Symfony PHP project, plus 6 Terminal Lab tools
 when a TUI is detected and 6 Image Lab tools when golden PNG snapshots are
@@ -157,6 +157,7 @@ A worktree or allowed folder passed as `directory` brings its own `.supertools.j
 | **`symfony_service`** | Service by id/class/partial/tag: class, arguments, tags, decorator chain |
 | **`symfony_events`**  | Event listeners sorted by priority (`class::method prio`)                |
 | **`twig_blocks`**     | Twig override chain for a block/template with `path:line`                |
+| **`entity_describe`** | Doctrine entity: fields, associations, table, indexes |
 
 All three call `bin/console` (`debug:container` / `debug:event-dispatcher` /
 `debug:twig` with `--format=json`) and fall back to static config with
@@ -423,6 +424,12 @@ List listeners for an event, sorted by priority. Runtime data comes from
 
 **Parameters:** `event` (string), `limit` (number, default 50),
 `directory` (string, optional).
+
+### `entity_describe`
+
+One Doctrine entity per call: `entity` takes the class, the short name or the table. The answer
+comes from `doctrine:mapping:describe --format=json`; without a working console it is read from
+the `#[ORM\…]` attributes and marked incomplete. An unknown name returns the closest ones.
 
 ### `twig_blocks`
 
@@ -956,7 +963,7 @@ Tools are grouped into modules that are selected per project. Configure them in
 | `go`       | `rename_symbol` (via LSP)                     | `go.mod`                               |
 | `rust`     | `rename_symbol` (via LSP), `rust_ssr`         | `Cargo.toml`                           |
 | `symfony`  | `symfony_service`, `symfony_events`, `twig_blocks` | `symfony/framework-bundle` in composer |
-| `doctrine` | (later issue)                                 | `doctrine/orm` in composer             |
+| `doctrine` | `entity_describe`                             | `doctrine/orm` in composer |
 | `shopware` | `sw6_plugin`, `sw6_theme`                     | `shopware/core` in composer            |
 | `termlab`  | `term_run`, `trace_decode`, `trace_replay`, `cell_history`, `width_check`, `term_checksum` | TUI dependency or `examples/` (Rust/TS/Go) |
 | `imagelab` | `img_diff`, `img_sample`, `img_crop_scale`, `img_compose`, `sixel_decode`, `contrast_check` | golden PNG snapshots (`snapshots`/`golden`, `*.golden.png`) |
