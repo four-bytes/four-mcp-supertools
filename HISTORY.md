@@ -4,6 +4,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `lsp_references` no longer reports a partial list as complete: the TypeScript server's syntax-only
+  helper is off, the tool waits until the project is loaded, a request without an answer is an error
+  instead of "no references", and `complete`/`unconfirmed` name files the server did not cover (#215).
 - Tests no longer leave their folders in the temp directory (#211).
 
 - `change_route_path` previews return a `plan`; the new tool `apply_plan` writes exactly that, and

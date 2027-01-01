@@ -248,10 +248,9 @@ describe('LspClient — JSON-RPC Framing', () => {
     expect(result).toBeNull();
   });
 
-  it('returns empty references when process not running', async () => {
+  it('throws from references when process not running: empty would mean unused', async () => {
     const deadClient = new LspClient();
-    const result = await deadClient.references('file:///test.ts', 1, 1);
-    expect(result).toEqual([]);
+    await expect(deadClient.references('file:///test.ts', 1, 1)).rejects.toThrow('not running');
   });
 
   it('returns empty array from documentSymbol when process not running', async () => {

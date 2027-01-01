@@ -231,9 +231,23 @@ export class LspClient {
   private held = new Map<string, Diagnostic[]>();
   private progress = new Set<number | string>();
   private handshakeFailed = false;
+  private initializationOptions: Record<string, unknown> | undefined;
+  /** When the handshake ended, and whether the server has reported any work since. */
+  private readyAt = 0;
+  private reportedWork = false;
+  private openedAt = 0;
+  /** Work that never ended: later calls do not wait for it in full again. */
+  private stalled = false;
 
   /** Spawn the LSP server process. */
-  spawn(serverCommand: string[], opts?: { env?: Record<string, string>; rootUri?: string }): void {
+  spawn(
+    serverCommand: string[],
+    opts?: {
+      env?: Record<string, string>;
+      rootUri?: string;
+      initializationOptions?: Record<string, unknown>;
+    }
+  ): void {
     if (this.proc) {
       logDebugEvent('lsp.spawn.skip', { reason: 'already-spawned' });
       return;
@@ -252,6 +266,10 @@ export class LspClient {
       this.handshakeFailed = false;
       logDebugEvent('lsp.spawn.ok', { command: serverCommand[0], pid: this.proc.pid });
       this.serverCapabilities = null;
+      this.initializationOptions = opts?.initializationOptions;
+      this.reportedWork = false;
+      this.stalled = false;
+      this.progress.clear();
 
       // Begin async LSP handshake (initialize + initialized) — non-blocking
       this._startInit(opts?.rootUri);
@@ -271,6 +289,7 @@ export class LspClient {
     this._initPromise = (async () => {
       const result = await this.initialize(rootUri, 30000);
       this.initialized();
+      this.readyAt = Date.now();
       return result;
     })();
     return this._initPromise;
@@ -326,6 +345,7 @@ export class LspClient {
     const params = {
       processId: process.pid,
       rootUri,
+      initializationOptions: this.initializationOptions,
       capabilities: {
         window: { workDoneProgress: true },
         workspace: {
@@ -415,6 +435,7 @@ export class LspClient {
       });
     } else {
       this.openDocuments.add(uri);
+      this.openedAt = Date.now();
       this.notify('textDocument/didOpen', {
         textDocument: { uri, languageId, version, text },
       });
@@ -457,6 +478,25 @@ export class LspClient {
   /** True while the server reports work in progress, such as indexing. */
   get busy(): boolean {
     return this.progress.size > 0;
+  }
+
+  /**
+   * Wait until the server has no work in progress, such as loading the project.
+   * A server that just started or got a new document gets a moment to announce
+   * that work. False when it is still busy after `max` ms, or gone.
+   */
+  async settle(max = 60000, grace = 1000): Promise<boolean> {
+    await this._ensureInitialized();
+    const deadline = Date.now() + (this.stalled ? Math.min(max, 2000) : max);
+    const announceBy = Math.max(this.reportedWork ? 0 : this.readyAt + grace, this.openedAt + 300);
+    while (this.isRunning && (this.busy || Date.now() < announceBy)) {
+      if (Date.now() >= deadline) {
+        this.stalled = true;
+        return false;
+      }
+      await abortable(Bun.sleep(50), currentSignal());
+    }
+    return this.isRunning;
   }
 
   // ── LSP API Methods ────────────────────────────────────────
@@ -504,33 +544,29 @@ export class LspClient {
   }
 
   /**
-   * Request references at a position.
-   * Returns empty array on timeout/error.
+   * Request references at a position. Throws on timeout or error: an empty list
+   * would read as "not used anywhere".
    */
   async references(
     uri: string,
     line: number,
     character: number,
-    timeout = 10000
+    timeout = 30000
   ): Promise<ReferenceResult> {
-    if (!this.proc) return [];
+    if (!this.proc) throw new Error('LSP server not running');
     await this._ensureInitialized();
     this.requireCapability('referencesProvider', 'finding references');
 
-    try {
-      const result = await this.request<Array<{ uri: string; range: LspRange }>>(
-        'textDocument/references',
-        {
-          textDocument: { uri },
-          position: { line, character },
-          context: { includeDeclaration: true },
-        },
-        timeout
-      );
-      return result ?? [];
-    } catch {
-      return [];
-    }
+    const result = await this.request<Array<{ uri: string; range: LspRange }>>(
+      'textDocument/references',
+      {
+        textDocument: { uri },
+        position: { line, character },
+        context: { includeDeclaration: true },
+      },
+      timeout
+    );
+    return result ?? [];
   }
 
   /**
@@ -1122,8 +1158,12 @@ export class LspClient {
       case '$/progress': {
         const p = params as { token?: number | string; value?: { kind?: string } };
         if (p?.token === undefined) break;
-        if (p.value?.kind === 'begin') this.progress.add(p.token);
+        if (p.value?.kind === 'begin') {
+          this.progress.add(p.token);
+          this.reportedWork = true;
+        }
         if (p.value?.kind === 'end') this.progress.delete(p.token);
+        if (this.progress.size === 0) this.stalled = false;
         break;
       }
       case 'textDocument/publishDiagnostics': {
