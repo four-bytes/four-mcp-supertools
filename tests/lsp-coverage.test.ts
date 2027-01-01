@@ -106,7 +106,7 @@ describe('findUnconfirmed', () => {
     symlinkSync(outside, join(dir, 'linked'));
     const found = await search(dir);
     expect(found?.unconfirmed).toEqual([]);
-    expect(found?.skipped).toEqual([join(dir, 'file.ts')]);
+    expect(found?.skipped).toEqual([]);
   });
 
   it('does not read an index entry that points outside the checkout', async () => {
@@ -125,6 +125,16 @@ describe('findUnconfirmed', () => {
     writeFileSync(index, data);
 
     expect((await search(dir))?.unconfirmed).toEqual([]);
+  });
+
+  it('searches the checkout around a nested one', async () => {
+    const dir = checkout({ 'use.ts': 'main();\n' });
+    const inner = join(dir, 'vendor');
+    mkdirSync(inner);
+    Bun.spawnSync(['git', 'init', '-q', inner]);
+    writeFileSync(join(inner, 'def.ts'), 'export const main = 1;\n');
+    const found = await findUnconfirmed(dir, inner, 'main', ['.ts'], [join(inner, 'def.ts')]);
+    expect(found).toEqual({ unconfirmed: [{ path: join(dir, 'use.ts'), line: 1 }], skipped: [] });
   });
 
   it('is null outside a git checkout', async () => {

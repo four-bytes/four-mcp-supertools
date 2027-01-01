@@ -8,10 +8,10 @@
 
 import { lstatSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { currentSignal } from './lsp-abort';
 import { projectFilter } from './project-boundary';
-import { checkoutFiles, gitTopLevel } from './project-git';
+import { checkoutFiles, gitTopLevel, isWithin } from './project-git';
 
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 100_000_000;
@@ -82,9 +82,18 @@ export async function findUnconfirmed(
   extensions: string[],
   covered: string[]
 ): Promise<Coverage | null> {
-  const top = gitTopLevel(dir);
-  const files = top === null ? null : checkoutFiles(top);
-  if (top === null || files === null) return null;
+  const own = gitTopLevel(dir);
+  if (own === null) return null;
+  // A nested checkout (vendored clone) is used by the one around it. Another
+  // worktree of the project is not: it holds copies of the same files.
+  const around = gitTopLevel(root);
+  const tops = around !== null && around !== own && isWithin(around, own) ? [own, around] : [own];
+  const files: string[] = [];
+  for (const top of tops) {
+    const listed = checkoutFiles(top);
+    if (listed === null) return null;
+    for (const file of listed) files.push(join(top, file));
+  }
 
   const searched = new Set(extensions.flatMap((ext) => [ext, ...(SIBLINGS[ext] ?? [])]));
   const known = new Set(covered.map(realFile));
@@ -93,19 +102,21 @@ export async function findUnconfirmed(
 
   const result: Coverage = { unconfirmed: [], skipped: [] };
   let total = 0;
-  for (const file of files) {
+  for (const path of files) {
     currentSignal()?.throwIfAborted();
-    const path = join(top, file);
-    const extension = extname(file).toLowerCase();
+    const extension = extname(path).toLowerCase();
     try {
       const stat = lstatSync(path);
-      // A submodule or nested repository is listed as its folder.
+      // A submodule or nested repository is listed as its folder, maybe with a slash.
+      const isSearchedCheckout = stat.isDirectory() && tops.includes(resolve(path));
+      if (isSearchedCheckout) continue;
+      // Outside the project nothing is read, named or counted.
+      if (!inProject(resolve(path))) continue;
       if (stat.isDirectory()) result.skipped.push(path);
       if (stat.isDirectory() || !searched.has(extension) || known.has(realFile(path))) continue;
       // The list comes from the repository: nothing outside the project is read.
       total += stat.size;
-      if (!stat.isFile() || !inProject(path) || stat.size > MAX_FILE_BYTES)
-        result.skipped.push(path);
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) result.skipped.push(path);
       else if (total > MAX_TOTAL_BYTES) result.skipped.push(path);
       else {
         const text = await readFile(path, 'utf8');
