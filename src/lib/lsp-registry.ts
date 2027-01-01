@@ -23,6 +23,8 @@ export interface ServerConfig {
   id?: string;
   /** Command to spawn the language server (e.g. ["typescript-language-server", "--stdio"]) */
   command: string[];
+  /** Sent with `initialize`. */
+  initializationOptions?: Record<string, unknown>;
   /** Language ID for textDocument/didOpen */
   languageId: string;
   /** File extensions this server handles */
@@ -56,6 +58,8 @@ export interface ResolveServerOptions {
 export interface ResolvedServer {
   client: LspClient;
   languageId: string;
+  /** File extensions the server handles. */
+  extensions?: string[];
 }
 
 interface PooledClient {
@@ -81,6 +85,8 @@ export const DEFAULT_SERVERS: ServerConfig[] = [
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs'],
     markers: ['tsconfig.json', 'package.json'],
     rootMarkers: ['tsconfig.json', 'package.json'],
+    // Its syntax-only helper answers during project loading and knows open files only.
+    initializationOptions: { tsserver: { useSyntaxServer: 'never' } },
     installHint: 'npm install -g typescript-language-server typescript',
   },
   {
@@ -307,7 +313,11 @@ export class LspRegistry {
       existing.lastUsedAt = Date.now();
       this.armIdleTimer(key, existing, idleTimeoutMs);
       logDebugEvent('lsp.resolve.reuse', { server: serverId, root });
-      return { client: existing.client, languageId: existing.languageId };
+      return {
+        client: existing.client,
+        languageId: existing.languageId,
+        extensions: config.extensions,
+      };
     }
     if (existing) {
       this.clients.delete(key);
@@ -316,7 +326,10 @@ export class LspRegistry {
     }
 
     const client = new LspClient();
-    client.spawn(config.command, { rootUri: pathToFileURL(root).href });
+    client.spawn(config.command, {
+      rootUri: pathToFileURL(root).href,
+      initializationOptions: config.initializationOptions,
+    });
     if (!client.isRunning) {
       this.broken.add(key);
       return null;
@@ -342,7 +355,7 @@ export class LspRegistry {
       idleTimeoutMs,
     });
 
-    return { client, languageId: config.languageId };
+    return { client, languageId: config.languageId, extensions: config.extensions };
   }
 
   private clearTimer(entry: PooledClient): void {

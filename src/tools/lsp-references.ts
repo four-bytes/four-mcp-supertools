@@ -5,11 +5,13 @@ import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
 import { stoppable } from '../lib/lsp-abort';
 import { outsideProjectHint, projectFilter, resolveInProject } from '../lib/project-boundary';
-import { relative } from 'node:path';
+import { findUnconfirmed, wordAt } from '../lib/lsp-coverage';
+import { dirname, extname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 
 const DEFAULT_MAX_RESULTS = 50;
+const MAX_UNCONFIRMED = 20;
 
 interface LspReferencesOutput {
   available: boolean;
@@ -19,6 +21,10 @@ interface LspReferencesOutput {
   count: number;
   references: { file: string; line: number; character: number }[];
   truncated: boolean;
+  /** True only when the server was ready and no other file mentions the name. */
+  complete?: boolean;
+  /** `file:line` of files that contain the name but no reference from the server. */
+  unconfirmed?: string[];
   hint?: string;
 }
 
@@ -40,7 +46,7 @@ function toRelativePath(uri: string, baseDir: string): string {
 
 const lspReferencesDefinition = tool({
   description:
-    'Find all references to a symbol at a position via LSP. Saves ~90% tokens vs grep + manual tracing.',
+    'Find all references to a symbol at a position via LSP. `complete: false` means there may be more: check the files in `unconfirmed`.',
 
   args: {
     file_path: tool.schema.string().describe('Absolute path to file'),
@@ -132,7 +138,7 @@ const lspReferencesDefinition = tool({
       };
     }
 
-    const { client, languageId } = resolved;
+    const { client, languageId, extensions } = resolved;
     const uri = pathToFileURL(absPath).href;
 
     // Read file content
@@ -158,8 +164,30 @@ const lspReferencesDefinition = tool({
     // Ensure document is open (async to wait for LSP handshake)
     await client.openDocument(uri, fileText, languageId);
 
-    // Get all references
-    const rawReferences = await client.references(uri, lspLine, lspChar);
+    // A server that is still loading the project knows only part of it.
+    const settled = await client.settle();
+
+    let rawReferences;
+    try {
+      rawReferences = await client.references(uri, lspLine, lspChar);
+    } catch (err: unknown) {
+      ctx.abort?.throwIfAborted();
+      const reason = err instanceof Error ? err.message : String(err);
+      return {
+        title: 'LSP References — No Answer',
+        output: JSON.stringify({
+          available: false,
+          file: file_path,
+          position: { line, character },
+          count: 0,
+          references: [],
+          truncated: false,
+          complete: false,
+          hint: `The language server gave no answer (${reason}). This does not mean the symbol is unused.`,
+        } satisfies LspReferencesOutput),
+        metadata: { file_path, line, character, available: false },
+      };
+    }
     ctx.abort?.throwIfAborted();
 
     // The server may know files beyond the project; those are counted, not named.
@@ -182,6 +210,17 @@ const lspReferencesDefinition = tool({
       returned: references.length,
     });
 
+    const word = wordAt(fileText.split('\n')[lspLine] ?? '', lspChar);
+    const coverage = word
+      ? await findUnconfirmed(
+          root,
+          dirname(absPath),
+          word,
+          extensions ?? [extname(absPath)],
+          found.map((loc) => uriToPath(loc.uri))
+        )
+      : null;
+
     const output: LspReferencesOutput = {
       available: true,
       file: file_path,
@@ -189,6 +228,13 @@ const lspReferencesDefinition = tool({
       count: references.length,
       references,
       truncated,
+      complete:
+        settled &&
+        !truncated &&
+        outside === 0 &&
+        coverage !== null &&
+        coverage.unconfirmed.length === 0 &&
+        coverage.skipped.length === 0,
     };
 
     const hints: string[] = [];
@@ -199,6 +245,28 @@ const lspReferencesDefinition = tool({
       );
     }
     if (outside > 0) hints.push(`${outside} references outside the project are not listed.`);
+    if (!settled) hints.push('The server was still loading the project; ask again.');
+    if (coverage === null) {
+      hints.push('Completeness not checked (no name at this position, or not a git checkout).');
+    } else {
+      const { unconfirmed, skipped } = coverage;
+      if (unconfirmed.length > 0) {
+        output.unconfirmed = unconfirmed
+          .slice(0, MAX_UNCONFIRMED)
+          .map(({ path, line }) => `${toRelativePath(pathToFileURL(path).href, baseDir)}:${line}`);
+        hints.push(
+          `"${word}" also occurs in ${unconfirmed.length} file(s) without a reference from the server; check them (comments, strings or another symbol of that name are possible).`
+        );
+      }
+      if (skipped.length > 0) {
+        const names = skipped
+          .slice(0, 5)
+          .map((path) => toRelativePath(pathToFileURL(path).href, baseDir));
+        hints.push(
+          `${skipped.length} entries were not searched (large, unreadable, outside or a submodule): ${names.join(', ')}.`
+        );
+      }
+    }
     if (hints.length > 0) output.hint = hints.join(' ');
 
     return {
