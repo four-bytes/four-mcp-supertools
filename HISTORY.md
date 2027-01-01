@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- The MCP server ends when stdin closes or SIGINT, SIGTERM or SIGHUP arrives, shuts down the
+  language servers it started and exits within about 3 s even when a call or a server hangs (#214).
 - Tests no longer leave their folders in the temp directory (#211).
 
 - `change_route_path` previews return a `plan`; the new tool `apply_plan` writes exactly that, and

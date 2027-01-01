@@ -14,6 +14,7 @@
 // bundle reads zod schemas at module init, before zod's lazy init otherwise runs.
 import './mcp/adapter';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { peekLspRegistry } from './lib/lsp-registry';
 import type { RegistryLogger } from './lib/modules/registry';
 import { assertRoot, parseArgs, USAGE, UsageError } from './mcp/args';
 import type { McpArgs, RootFs } from './mcp/args';
@@ -36,11 +37,18 @@ export interface MainOptions {
   readonly rootFs?: RootFs;
 }
 
+/** How long a running call may hold up the exit (#214). */
+const IN_FLIGHT_GRACE_MS = 150;
+/** Hard limit for the whole shutdown; the process exits even if something hangs (#214). */
+const SHUTDOWN_DEADLINE_MS = 2500;
+
 /**
  * Runs the MCP entry and returns the process exit code.
  *
  * Returning 0 for a server run does not exit: the transport keeps the process
- * alive until stdin closes; the shutdown handlers await in-flight calls.
+ * alive until stdin closes or a signal arrives. Shutdown waits briefly for
+ * in-flight calls, shuts down the language servers it started and exits within
+ * a bounded time (#214).
  */
 export async function main(
   argv: string[],
@@ -109,9 +117,30 @@ export async function main(
   const shutdown = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
+
+    const deadline = setTimeout(() => process.exit(0), SHUTDOWN_DEADLINE_MS);
+
     void (async () => {
-      await built.inFlight.settled();
-      await built.server.close().catch(() => undefined);
+      try {
+        let grace: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          built.inFlight.settled(),
+          new Promise<void>((resolve) => {
+            grace = setTimeout(resolve, IN_FLIGHT_GRACE_MS);
+            (grace as { unref?: () => void }).unref?.();
+          }),
+        ]);
+        if (grace) clearTimeout(grace);
+
+        const lspShutdown =
+          peekLspRegistry()
+            ?.shutdownAll()
+            .catch(() => undefined) ?? Promise.resolve();
+        await Promise.allSettled([built.server.close().catch(() => undefined), lspShutdown]);
+      } finally {
+        clearTimeout(deadline);
+        process.exit(0);
+      }
     })();
   };
 
@@ -119,6 +148,7 @@ export async function main(
   process.stdin.on('close', shutdown);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
   if (process.stdin.readableEnded) shutdown();
 
   return 0;
