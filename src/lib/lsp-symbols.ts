@@ -43,12 +43,16 @@ export interface Query {
 export function parseQuery(input: string): Query | null {
   const parts = input
     .trim()
+    // gopls writes methods as `(*Type).Method`
+    .replace(/^\(\*?([^)[]+)[^)]*\)(?=\.)/, '$1')
     .replace(/\(\)$/, '')
     .split(/::|->|\\|\.|#/)
     .filter(Boolean);
   const name = parts.pop()?.replace(/^\$/, '');
-  if (!name || !/^[\p{L}\p{N}_]+$/u.test(name)) return null;
-  return { name, container: parts.pop() ?? null };
+  const container = parts.pop() ?? null;
+  const plain = (word: string): boolean => /^[\p{L}\p{N}_]+$/u.test(word);
+  if (!name || !plain(name) || (container !== null && !plain(container))) return null;
+  return { name, container };
 }
 
 interface RawSymbol {
@@ -69,6 +73,10 @@ const lastPart = (name: string): string => name.split(/\\|\.|::/).pop() ?? name;
  */
 export function inContainer(found: Declaration, lines: string[], container: string): boolean {
   if (lastPart(found.container) === container) return true;
+  // A namespace stands for what is in it directly, not for the members of its types.
+  if (['method', 'property', 'field', 'constructor', 'enum member'].includes(found.kind)) {
+    return false;
+  }
   const namespace = new RegExp(
     `^\\s*(?:namespace|package|module)\\s+(?:[\\w.\\\\:]*[.\\\\:])?${container}\\s*(?:[;{]|$)`,
     'u'
@@ -144,11 +152,13 @@ export async function findCandidates(
   );
 
   const result: Candidates = { likely: [], other: [], skipped: 0 };
+  const within = (path: string): boolean => path === scope || path.startsWith(scope + sep);
+  if (scope !== top && !listed.some((file) => within(resolve(top, file)))) result.skipped++;
   let total = 0;
   for (const file of listed) {
     currentSignal()?.throwIfAborted();
     const path = join(top, file);
-    if (resolve(path) !== scope && !resolve(path).startsWith(scope + sep)) continue;
+    if (!within(resolve(path))) continue;
     if (!inProject(resolve(path))) continue;
     try {
       const stat = lstatSync(path);

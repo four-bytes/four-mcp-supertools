@@ -73,7 +73,8 @@ const symbolLookupDefinition = tool({
     if (!query) return answer({ available: false, hint: `Not a symbol name: ${name}` });
 
     if (!existsSync(scope)) {
-      return answer({ available: false, hint: `No such file or folder: ${args.path as string}` });
+      const missing = (args.path as string | undefined) ?? requested;
+      return answer({ available: false, hint: `No such file or folder: ${missing}` });
     }
 
     const registry = getLspRegistry();

@@ -53,6 +53,8 @@ describe('names', () => {
     expect(parseQuery('Counter::addOne()')).toEqual({ name: 'addOne', container: 'Counter' });
     expect(parseQuery('Ex\\Counter')).toEqual({ name: 'Counter', container: 'Ex' });
     expect(parseQuery('a b')).toBeNull();
+    expect(parseQuery('(*English).Greet')).toEqual({ name: 'Greet', container: 'English' });
+    expect(parseQuery('a*b.Greet')).toBeNull();
   });
 
   test('match gopls receivers, PHP properties and flat symbol lists', () => {
@@ -68,6 +70,8 @@ describe('names', () => {
     expect(inContainer(flat[0], lines, 'English')).toBe(false);
     expect(inContainer(flat[0], ['namespace App\\Talk;'], 'Talk')).toBe(true);
     expect(inContainer(flat[0], ['package talk'], 'talk')).toBe(true);
+    const member = { ...flat[0], kind: 'method', container: 'Log' };
+    expect(inContainer(member, ['namespace App\\Mailer;'], 'Mailer')).toBe(false);
   });
 });
 
@@ -99,6 +103,11 @@ describe('symbol_lookup', () => {
     Bun.spawnSync(['git', 'init', '-q'], { cwd: join(dir, 'vendored') });
     writeFileSync(join(dir, 'vendored', 'b.ts'), 'export const hidden = 1;\n');
     expect((await lookup(dir, 'hidden')).complete).toBe(false);
+  });
+
+  test('an ignored folder is not reported as searched', async () => {
+    const dir = checkout({ '.gitignore': 'gen\n', 'a.txt': 'x\n', 'gen/c.ts': 'const g = 1;\n' });
+    expect((await lookup(dir, 'g', 'gen')).complete).toBe(false);
   });
 
   test('a file without a configured server makes the answer incomplete', async () => {
