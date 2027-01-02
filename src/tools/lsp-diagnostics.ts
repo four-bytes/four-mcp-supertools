@@ -3,7 +3,7 @@
 
 import { tool } from '@opencode-ai/plugin';
 import { readdirSync, type Dirent } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RegistryLogger } from '../lib/modules/registry';
 import { abortable, stoppable } from '../lib/lsp-abort';
@@ -13,6 +13,11 @@ import {
   projectFilter,
   resolveInProject,
 } from '../lib/project-boundary';
+import {
+  fromMissingPackage,
+  unresolvedPackages,
+  type Unresolved,
+} from '../lib/php-missing-packages';
 import type { Diagnostic, LspClient, WorkspaceDiagnosticReport } from '../lib/lsp-client';
 import { getLspRegistry, type LspRegistry, type ServerConfig } from '../lib/lsp-registry.js';
 
@@ -493,10 +498,23 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       }
 
       // ── Filter, sort, cap ─────────────────────────────────────
+      const packages = new Map<string, Unresolved | null>();
+      const leftOut = new Set<string>();
+      let omitted = 0;
       const filtered = entries.filter((entry) => {
         if (entry.diagnostic.severity > severityFilter) return false;
-        if (scope === 'workspace' && fileFilter) {
-          return resolve(entry.file) === resolve(fileFilter);
+        if (scope === 'workspace' && fileFilter && resolve(entry.file) !== resolve(fileFilter)) {
+          return false;
+        }
+        if (entry.file.endsWith('.php')) {
+          const dir = dirname(entry.file);
+          if (!packages.has(dir)) packages.set(dir, unresolvedPackages(entry.file, root));
+          const unresolved = packages.get(dir);
+          if (unresolved && fromMissingPackage(entry.diagnostic, unresolved)) {
+            unresolved.missing.forEach((name) => leftOut.add(name));
+            omitted++;
+            return false;
+          }
         }
         return true;
       });
@@ -572,6 +590,12 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       if (unconfirmed)
         hintParts.push('Unconfirmed: the server may be answering about the text before this one.');
       if (fallbackHint) hintParts.push(fallbackHint);
+      if (omitted > 0) {
+        const names = [...leftOut].slice(0, 5).join(', ');
+        hintParts.push(
+          `${omitted} undefined-type messages about framework types are left out: not installed: ${names}.`
+        );
+      }
       if (unchecked)
         hintParts.push(
           'The server did not answer, or was still working. This is not a clean result: ask again or raise timeout_s.'

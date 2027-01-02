@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `lsp_diagnostics` leaves out undefined types of a PHP framework that is not installed (Shopware,
+  Magento, Symfony, Laravel and what they bring), and says how many (#218).
 - The Claude Code plugin also ships the code navigation tools (`--groups gate,lsp`) (#219).
 - `lsp_diagnostics` no longer calls a file clean on an empty first answer, or when the server did
   not answer (#229).
