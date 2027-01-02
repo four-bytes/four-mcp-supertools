@@ -127,6 +127,52 @@ export interface Candidates {
   skipped: number;
 }
 
+/** The name as a whole word, not as part of a longer one. */
+const wholeWord = (name: string, flags = 'u'): RegExp =>
+  new RegExp(`(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])`, flags);
+
+export const MAX_MENTIONS = 100;
+
+export interface Mention {
+  path: string;
+  /** 0-based, as the language server counts. */
+  line: number;
+  character: number;
+}
+
+/**
+ * A line that holds nothing but comment. `#[…]` is a PHP attribute and `#x = …`
+ * a private field; code may follow a closing `*\/`.
+ */
+const isComment = (line: string): boolean =>
+  /^\s*(?:\/\/|#(?![[\p{L}_])|#\s|(?:\/\*|\*)(?!.*\*\/\s*\S))/u.test(line);
+
+/**
+ * Where the name is written in these files, comments left out: what there is to
+ * show when no declaration is in the checkout. With a container, the lines that
+ * name it too come first.
+ */
+export async function findMentions(paths: string[], query: Query): Promise<Mention[]> {
+  const found: (Mention & { qualified: boolean })[] = [];
+  const container = query.container === null ? null : wholeWord(query.container);
+  for (const path of paths) {
+    currentSignal()?.throwIfAborted();
+    const text = await readFile(path, 'utf8');
+    text.split('\n').forEach((line, index) => {
+      if (isComment(line)) return;
+      for (const hit of line.matchAll(wholeWord(query.name, 'gu'))) {
+        const qualified = container?.test(line) ?? false;
+        found.push({ path, line: index, character: hit.index, qualified });
+      }
+    });
+  }
+  // Lines naming the container too come first; the others may be the same symbol.
+  return found
+    .sort((x, y) => Number(y.qualified) - Number(x.qualified))
+    .slice(0, MAX_MENTIONS + 1)
+    .map(({ path, line, character }) => ({ path, line, character }));
+}
+
 /** Files under `scope` (a file or folder) that mention the name. Null outside git. */
 export async function findCandidates(
   root: string,
@@ -142,7 +188,7 @@ export async function findCandidates(
 
   const inProject = projectFilter(root);
   const searched = new Set(extensions);
-  const whole = new RegExp(`(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])`, 'u');
+  const whole = wholeWord(name);
   const declares = new RegExp(
     `\\b(?:func|function|class|interface|trait|type|struct|enum|const|let|var|namespace|def|fn)\\b[^=\\n]*(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])` +
       `|(?:^|[{;,(])\\s*(?:(?:public|private|protected|static|readonly|async|export|abstract|override|get|set)\\s+)*\\$?${name}\\s*[(<:=?!,]` +

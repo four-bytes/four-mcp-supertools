@@ -35,6 +35,7 @@ interface Output {
   matches?: { at: string; kind: string; in?: string }[];
   definition?: { at: string; signature: string };
   uses?: Record<string, string[]>;
+  mentions?: Record<string, string[]>;
   implementations?: string[];
   hint?: string;
 }
@@ -90,6 +91,25 @@ describe('symbol_lookup', () => {
     expect(result.matches).toEqual([]);
     expect(result.hint).toContain('does not mean it is unused');
   });
+
+  test('a name declared in a dependency lists its mentions and is not complete', async () => {
+    const dir = checkout({
+      'a.ts': "import { far } from 'dep';\n// far\nfar(1);\nexport const other = farther;\n",
+    });
+    const result = await lookup(dir, 'far');
+    expect(result.mentions).toEqual({ './a.ts': ['1:10', '3:1'] });
+    expect(result.complete).toBe(false);
+  }, 60000);
+
+  test('attributes, private fields and code after a comment are mentions', async () => {
+    const dir = checkout({
+      'a.php': '<?php\n#[\\Dep\\Far]\n# far\n * far\n/* x */ far();\n$far->go(); Far::go();\n',
+    });
+    const result = await lookup(dir, 'Far::go');
+    expect(result.mentions).toEqual({ './a.php': ['6:7', '6:18'] });
+    const plain = await lookup(dir, 'Far');
+    expect(plain.mentions?.['./a.php']).toEqual(['2:8', '6:13']);
+  }, 60000);
 
   test('a folder that does not exist is an error, not "not found"', async () => {
     const dir = checkout({ 'a.ts': 'export const a = 1;\n' });

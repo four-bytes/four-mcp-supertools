@@ -6,13 +6,20 @@ import { existsSync } from 'node:fs';
 import { dirname, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { logDebugEvent } from '../lib/debug-logger';
-import { stoppable } from '../lib/lsp-abort';
+import { currentSignal, stoppable } from '../lib/lsp-abort';
 import { gatherReferences, toRelativePath, uriToPath } from '../lib/lsp-gather';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 import type { ResolvedServer } from '../lib/lsp-registry.js';
 import { SIBLINGS } from '../lib/lsp-coverage';
-import { findCandidates, inContainer, matchSymbols, parseQuery } from '../lib/lsp-symbols';
-import type { Declaration } from '../lib/lsp-symbols';
+import {
+  findCandidates,
+  findMentions,
+  inContainer,
+  matchSymbols,
+  MAX_MENTIONS,
+  parseQuery,
+} from '../lib/lsp-symbols';
+import type { Declaration, Mention } from '../lib/lsp-symbols';
 import { outsideProjectHint, projectFilter, resolveInProject } from '../lib/project-boundary';
 
 const DEFAULT_MAX_REFERENCES = 100;
@@ -33,6 +40,38 @@ function answer(output: Record<string, unknown>) {
     title: 'Symbol Lookup',
     output: JSON.stringify(output),
     metadata: { available: output['available'] === true },
+  };
+}
+
+/** What the server at one of the uses says about a name declared elsewhere. */
+async function signatureAt(mention: Mention, baseDir: string): Promise<string> {
+  const server = getLspRegistry().resolveServer(mention.path, { configRoot: baseDir });
+  if (!server || (await server.client.failure()) !== null) return '';
+  try {
+    const uri = pathToFileURL(mention.path).href;
+    await server.client.openDocument(uri, await Bun.file(mention.path).text(), server.languageId);
+    await server.client.settle();
+    const hover = await server.client.hover(uri, mention.line, mention.character);
+    return hover?.contents.trim().slice(0, MAX_DOC_CHARS) ?? '';
+  } catch {
+    currentSignal()?.throwIfAborted();
+    return '';
+  }
+}
+
+/** No declaration here (a dependency, or a server that cannot tell): the uses by text. */
+async function withoutDeclaration(mentions: Mention[], baseDir: string) {
+  const shown = mentions.slice(0, MAX_MENTIONS);
+  const uses: Record<string, string[]> = {};
+  for (const mention of shown) {
+    const file = toRelativePath(mention.path, baseDir);
+    (uses[file] ??= []).push(`${mention.line + 1}:${mention.character + 1}`);
+  }
+  const signature = await signatureAt(shown[0], baseDir);
+  return {
+    ...(signature ? { signature } : {}),
+    mentions: uses,
+    more: mentions.length > shown.length,
   };
 }
 
@@ -161,17 +200,30 @@ const symbolLookupDefinition = tool({
       `${toRelativePath(match.path, baseDir)}:${match.line + 1}:${match.character + 1}`;
 
     if (matches.length === 0) {
+      const mentions = await findMentions([...candidates.likely, ...candidates.other], query);
+      const found = mentions.length > 0 ? await withoutDeclaration(mentions, baseDir) : null;
+      const reason =
+        problems.size > 0
+          ? `"${query.name}" could not be looked up. This does not mean it does not exist or is unused.`
+          : `No declaration of "${query.name}" found in the checkout (it may come from a dependency). This does not mean it is unused.`;
+      if (found) {
+        notes.unshift(
+          `\`mentions\` are text matches, not confirmed uses of one symbol${found.more ? `; only the first ${MAX_MENTIONS} are listed` : ''}.`
+        );
+      }
+      ctx.abort?.throwIfAborted();
       return answer({
         available: problems.size === 0,
         name,
         matches: [],
-        complete: unchecked === 0,
-        hint: [
-          problems.size > 0
-            ? `"${query.name}" could not be looked up. This does not mean it does not exist or is unused.`
-            : `No declaration of "${query.name}" found in the checkout (it may come from a dependency). This does not mean it is unused.`,
-          ...notes,
-        ].join(' '),
+        ...(found
+          ? {
+              ...(found.signature ? { signature: found.signature } : {}),
+              mentions: found.mentions,
+            }
+          : {}),
+        complete: !found && unchecked === 0,
+        hint: [reason, ...notes].join(' '),
       });
     }
     if (matches.length > 1 || elsewhere) {

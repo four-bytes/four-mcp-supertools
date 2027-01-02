@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `symbol_lookup` lists the mentions in the checkout of a name declared in a dependency, and does
+  not call that answer complete (#227).
 - `run_tests` runs bun tests again, filtered by test name, and reports failures with their messages (#225).
 - Run from a checkout of these tools, the TypeScript server also starts in a project that has no
   `typescript` of its own yet (#223).
