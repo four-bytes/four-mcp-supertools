@@ -7,7 +7,7 @@ import { dirname, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { logDebugEvent } from '../lib/debug-logger';
 import { currentSignal, stoppable } from '../lib/lsp-abort';
-import { gatherReferences, toRelativePath, uriToPath } from '../lib/lsp-gather';
+import { GENERATED_HINT, gatherReferences, toRelativePath, uriToPath } from '../lib/lsp-gather';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 import type { ResolvedServer } from '../lib/lsp-registry.js';
 import { SIBLINGS } from '../lib/lsp-coverage';
@@ -141,7 +141,7 @@ const symbolLookupDefinition = tool({
     let unchecked = candidates.skipped;
     let unasked = 0;
     // Files without a line that looks like a declaration only when the others had none.
-    for (const group of [candidates.likely, candidates.other]) {
+    for (const group of [candidates.likely, candidates.other, candidates.fallback]) {
       if (named.length > 0) {
         unasked += group === candidates.other ? group.length : 0;
         continue;
@@ -199,7 +199,14 @@ const symbolLookupDefinition = tool({
     const place = (match: Match): string =>
       `${toRelativePath(match.path, baseDir)}:${match.line + 1}:${match.character + 1}`;
 
+    // Mentions and uses are never searched in generated files.
+    const leftOut =
+      candidates.generated > 0 ||
+      (candidates.fallback.length > 0 &&
+        !matches.some((match) => candidates.fallback.includes(match.path)));
+
     if (matches.length === 0) {
+      if (leftOut) notes.push(GENERATED_HINT);
       const mentions = await findMentions([...candidates.likely, ...candidates.other], query);
       const found = mentions.length > 0 ? await withoutDeclaration(mentions, baseDir) : null;
       const reason =
@@ -222,11 +229,12 @@ const symbolLookupDefinition = tool({
               mentions: found.mentions,
             }
           : {}),
-        complete: !found && unchecked === 0,
+        complete: !found && unchecked === 0 && candidates.generated === 0,
         hint: [reason, ...notes].join(' '),
       });
     }
     if (matches.length > 1 || elsewhere) {
+      if (leftOut) notes.push(GENERATED_HINT);
       if (elsewhere) notes.unshift(`None of them is in "${query.container}".`);
       else notes.unshift('Several declarations: name one with `path` or as Container.name.');
       if (matches.length > MAX_MATCHES) notes.push(`${matches.length - MAX_MATCHES} more.`);
@@ -257,6 +265,7 @@ const symbolLookupDefinition = tool({
       dir: dirname(match.path),
       extensions: own ?? [extname(match.path)],
       limit: Math.max(1, Math.floor(limit)) || DEFAULT_MAX_REFERENCES,
+      generated: candidates.generated,
     });
     const hover = await client.hover(uri, match.line, match.character).catch(() => null);
     const implementations = ['method', 'interface', 'class'].includes(match.kind)
@@ -292,6 +301,7 @@ const symbolLookupDefinition = tool({
 
     if ('failed' in gathered) {
       output['complete'] = false;
+      if (candidates.generated > 0) notes.push(GENERATED_HINT);
       notes.unshift(
         `No answer about the uses (${gathered.failed}). This does not mean it is unused.`
       );

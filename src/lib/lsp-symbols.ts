@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { currentSignal } from './lsp-abort';
 import { projectFilter } from './project-boundary';
-import { checkoutFiles, gitTopLevel } from './project-git';
+import { checkoutFiles, generatedFiles, gitTopLevel } from './project-git';
 
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 100_000_000;
@@ -124,7 +124,11 @@ export interface Candidates {
   /** Files that mention the name, likely declarations first. */
   likely: string[];
   other: string[];
+  /** Files marked linguist-generated that mention the name: asked only when no other declares it. */
+  fallback: string[];
   skipped: number;
+  /** Files marked linguist-generated that are too large to search. */
+  generated: number;
 }
 
 /** The name as a whole word, not as part of a longer one. */
@@ -181,7 +185,7 @@ export async function findCandidates(
   extensions: string[]
 ): Promise<Candidates | null> {
   const isFile = lstatSync(scope, { throwIfNoEntry: false })?.isFile() ?? false;
-  if (isFile) return { likely: [scope], other: [], skipped: 0 };
+  if (isFile) return { likely: [scope], other: [], fallback: [], skipped: 0, generated: 0 };
   const top = gitTopLevel(scope);
   const listed = top === null ? null : checkoutFiles(top);
   if (top === null || listed === null) return null;
@@ -197,9 +201,16 @@ export async function findCandidates(
     'mu'
   );
 
-  const result: Candidates = { likely: [], other: [], skipped: 0 };
+  const result: Candidates = { likely: [], other: [], fallback: [], skipped: 0, generated: 0 };
   const within = (path: string): boolean => path === scope || path.startsWith(scope + sep);
   if (scope !== top && !listed.some((file) => within(resolve(top, file)))) result.skipped++;
+  const generated = generatedFiles(
+    top,
+    listed.filter((file) => {
+      const path = resolve(top, file);
+      return within(path) && inProject(path) && searched.has(extname(path).toLowerCase());
+    })
+  );
   let total = 0;
   for (const file of listed) {
     currentSignal()?.throwIfAborted();
@@ -216,12 +227,14 @@ export async function findCandidates(
       if (!searched.has(extname(path).toLowerCase())) continue;
       total += stat.size;
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
-        result.skipped++;
+        if (generated.has(file)) result.generated++;
+        else result.skipped++;
         continue;
       }
       const text = await readFile(path, 'utf8');
       if (!text.includes(name) || !whole.test(text)) continue;
-      (declares.test(text) ? result.likely : result.other).push(path);
+      if (generated.has(file)) result.fallback.push(path);
+      else (declares.test(text) ? result.likely : result.other).push(path);
     } catch {
       // Deleted files are still in the index.
       if (lstatSync(path, { throwIfNoEntry: false })) result.skipped++;

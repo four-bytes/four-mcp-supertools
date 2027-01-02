@@ -4,6 +4,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `symbol_lookup` and `lsp_references` leave files marked `linguist-generated` in `.gitattributes`
+  out of the completeness check and say once that generated files were not searched; a symbol declared
+  only in a generated file is still found (#230).
 - `lsp_diagnostics` leaves out undefined types of a PHP framework that is not installed (Shopware,
   Magento, Symfony, Laravel and what they bring), and says how many (#218).
 - The Claude Code plugin also ships the code navigation tools (`--groups gate,lsp`) (#219).

@@ -77,6 +77,34 @@ describe('names', () => {
   });
 });
 
+const FAKE_SERVER = `
+let buffer = '';
+let loaded = false;
+const send = (m) => { const s = JSON.stringify({ jsonrpc: '2.0', ...m }); process.stdout.write('Content-Length: ' + Buffer.byteLength(s) + '\\r\\n\\r\\n' + s); };
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  for (;;) {
+    const m = /^Content-Length: (\\d+)\\r\\n\\r\\n/.exec(buffer);
+    if (!m || buffer.length < m[0].length + Number(m[1])) return;
+    const msg = JSON.parse(buffer.slice(m[0].length, m[0].length + Number(m[1])));
+    buffer = buffer.slice(m[0].length + Number(m[1]));
+    if (msg.method === 'initialize') send({ id: msg.id, result: { capabilities: { documentSymbolProvider: true, referencesProvider: true, hoverProvider: true } } });
+    if (msg.method === 'textDocument/didOpen') loaded = true;
+    if (msg.method === 'textDocument/documentSymbol') {
+      const start = { line: 0, character: 13 };
+      send({ id: msg.id, result: [{ name: 'main', kind: 12, range: { start, end: { line: 0, character: 17 } }, selectionRange: { start, end: { line: 0, character: 17 } } }] });
+    }
+    if (msg.method === 'textDocument/references') {
+      const uri = msg.params.textDocument.uri;
+      send({ id: msg.id, result: loaded ? [{ uri, range: { start: { line: 0, character: 13 }, end: { line: 0, character: 17 } } }] : [] });
+    }
+    if (msg.method === 'textDocument/hover') send({ id: msg.id, result: null });
+    if (msg.method === 'shutdown') send({ id: msg.id, result: null });
+    if (msg.method === 'exit') process.exit(0);
+  }
+});
+`;
+
 describe('symbol_lookup', () => {
   test('outside git it asks for the file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'symbol-nogit-'));
@@ -134,6 +162,50 @@ describe('symbol_lookup', () => {
   test('a file without a configured server makes the answer incomplete', async () => {
     const dir = checkout({ 'a.mts': 'export function hidden(): void {}\n' });
     expect((await lookup(dir, 'hidden')).complete).toBe(false);
+  });
+
+  test('generated files are left out and named once', async () => {
+    getLspRegistry().register({
+      command: ['bun', '-e', FAKE_SERVER],
+      languageId: 'fake',
+      extensions: ['.fake'],
+    });
+    const dir = checkout({
+      '.gitattributes': 'dist/* linguist-generated\n',
+      'a.fake': 'export const main = 1;\n',
+      'dist/bundle.fake': `main();\n${' '.repeat(1_000_001)}`,
+      'dist/small.fake': 'main();\n',
+    });
+    const result = await lookup(dir, 'main');
+    expect(result.complete).toBe(true);
+    expect(result.hint).toContain('Generated files were not searched');
+    expect(result.hint?.match(/Generated files were not searched/g)).toHaveLength(1);
+    expect(result.hint).not.toContain('were not checked');
+    expect(result.hint).not.toContain('entries were not searched');
+  }, 60000);
+
+  test('finds a declaration that only a generated file holds', async () => {
+    getLspRegistry().register({
+      command: ['bun', '-e', FAKE_SERVER],
+      languageId: 'fake',
+      extensions: ['.fake'],
+    });
+    const dir = checkout({
+      '.gitattributes': 'dist/* linguist-generated\n',
+      'dist/only.fake': 'export const main = 1;\n',
+    });
+    const result = await lookup(dir, 'main');
+    expect(result.definition?.at).toContain('dist/only.fake');
+  }, 60000);
+
+  test('nothing found is not complete while a generated file was too large', async () => {
+    const dir = checkout({
+      '.gitattributes': 'bundle.mts linguist-generated\n',
+      'bundle.mts': `export const hidden = 1;\n${' '.repeat(1_000_001)}`,
+    });
+    const result = await lookup(dir, 'hidden');
+    expect(result.complete).toBe(false);
+    expect(result.hint).toContain('Generated files were not searched');
   });
 });
 

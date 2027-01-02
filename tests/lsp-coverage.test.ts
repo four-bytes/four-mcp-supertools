@@ -96,7 +96,26 @@ describe('findUnconfirmed', () => {
 
   it('counts what it cannot search', async () => {
     const dir = checkout({ 'big.ts': `main();\n${' '.repeat(1_000_001)}` });
-    expect(await search(dir)).toEqual({ unconfirmed: [], skipped: [join(dir, 'big.ts')] });
+    expect(await search(dir)).toEqual({
+      unconfirmed: [],
+      skipped: [join(dir, 'big.ts')],
+      generated: 0,
+    });
+  });
+
+  it('leaves out files marked linguist-generated and counts them', async () => {
+    const dir = checkout({
+      '.gitattributes':
+        'dist/* linguist-generated\nkeep.ts linguist-generated=false\nno.ts linguist-generated=no\n',
+      'no.ts': `main();\n${' '.repeat(1_000_001)}`,
+      'dist/bundle.ts': `main();\n${' '.repeat(1_000_001)}`,
+      'keep.ts': `main();\n${' '.repeat(1_000_001)}`,
+    });
+    expect(await search(dir)).toEqual({
+      unconfirmed: [],
+      skipped: [join(dir, 'keep.ts'), join(dir, 'no.ts')],
+      generated: 1,
+    });
   });
 
   it('does not read through links that leave the project', async () => {
@@ -134,7 +153,11 @@ describe('findUnconfirmed', () => {
     Bun.spawnSync(['git', 'init', '-q', inner]);
     writeFileSync(join(inner, 'def.ts'), 'export const main = 1;\n');
     const found = await findUnconfirmed(dir, inner, 'main', ['.ts'], [join(inner, 'def.ts')]);
-    expect(found).toEqual({ unconfirmed: [{ path: join(dir, 'use.ts'), line: 1 }], skipped: [] });
+    expect(found).toEqual({
+      unconfirmed: [{ path: join(dir, 'use.ts'), line: 1 }],
+      skipped: [],
+      generated: 0,
+    });
   });
 
   it('is null outside a git checkout', async () => {
@@ -197,6 +220,21 @@ describe('lsp_references completeness', () => {
     useFakeServer();
     const dir = checkout({ 'a.fake': 'export const main = 1;\n' });
     expect((await references(dir, 'a.fake', 1, 14)).complete).toBe(true);
+  });
+
+  it('ignores generated files for completeness and says so once', async () => {
+    useFakeServer();
+    const dir = checkout({
+      '.gitattributes': 'gen/* linguist-generated\n',
+      'a.fake': 'export const main = 1;\n',
+      'gen/one.fake': `main();\n${' '.repeat(1_000_001)}`,
+      'gen/two.fake': 'main();\n',
+    });
+    const result = await references(dir, 'a.fake', 1, 14);
+    expect(result.complete).toBe(true);
+    expect(result.hint).toContain('Generated files were not searched');
+    expect(result.hint?.match(/Generated files were not searched/g)).toHaveLength(1);
+    expect(result.hint).not.toContain('entries were not searched');
   });
 
   it('does not turn a failed request into "unused"', async () => {

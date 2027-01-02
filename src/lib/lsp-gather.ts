@@ -40,7 +40,13 @@ export interface GatherRequest {
   dir: string;
   extensions: string[];
   limit: number;
+  /** Generated files already left out of the search for the declaration. */
+  generated?: number;
 }
+
+/** One line for generated files that were left out of the search. */
+export const GENERATED_HINT =
+  'Generated files were not searched (marked linguist-generated in .gitattributes).';
 
 export interface Gathered {
   references: { file: string; line: number; character: number }[];
@@ -56,6 +62,7 @@ export async function gatherReferences(
   request: GatherRequest
 ): Promise<Gathered | { failed: string }> {
   const { client, root, baseDir, word, limit } = request;
+  const alreadyGenerated = request.generated ?? 0;
 
   // A server that is still loading the project knows only part of it.
   const settled = await client.settle();
@@ -101,6 +108,8 @@ export async function gatherReferences(
   };
 
   const hints: string[] = [];
+  const generated = alreadyGenerated + (coverage?.generated ?? 0);
+  if (generated > 0) hints.push(GENERATED_HINT);
   if (truncated) {
     hints.push(
       `Only showing ${limit} of ${found.length} references. …and ${found.length - limit} more.`
