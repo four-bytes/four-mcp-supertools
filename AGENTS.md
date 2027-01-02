@@ -106,7 +106,7 @@ Pure TypeScript (`node:zlib` PNG codec, no new dependency), 16M-pixel cap, image
 The Claude Code plugin `four-supertools` lives in `claude-plugin/` inside this repo (no separate repo; the marketplace `git-subdir` source points at the subfolder, does a sparse checkout and runs no build):
 
 - `claude-plugin/.claude-plugin/plugin.json` — name `four-supertools`, `version` = `package.json` version, Apache-2.0, author "Four Bytes".
-- `claude-plugin/.mcp.json` — one server `four-supertools`: `bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root ${CLAUDE_PROJECT_DIR}`. No `--groups` (defaults to `gate`), no `timeout` (no per-server override; Claude Code's 30-minute MCP tool-call idle limit still applies).
+- `claude-plugin/.mcp.json` — one server `four-supertools`: `bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root ${CLAUDE_PROJECT_DIR} --groups gate,lsp`, no `timeout` (no per-server override; Claude Code's 30-minute MCP tool-call idle limit still applies).
 - `claude-plugin/server/` — **committed** self-contained bundle: `mcp.js`, `web-tree-sitter.wasm`, `tree-sitter-php.wasm` (plus any relative chunk imports) and `BUNDLE.json` (`package`, `version`, `commit`, `builtAt`, per-file `sha256`). `commit` is the source HEAD the build ran from (working tree may be dirty). **Never edit it by hand** — the next sync overwrites it and the gate rejects a changed hash.
 - `claude-plugin/README.md` — purpose, install, permissions, namespacing, launch line, update/gate instructions.
 
