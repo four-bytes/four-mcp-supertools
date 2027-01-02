@@ -97,6 +97,22 @@ describe('LSP server selection', () => {
     expect(selectServerConfig(file, DEFAULT_SERVERS)?.id).toBe('deno');
   });
 
+  it('keeps deno for a subfolder with its own package.json in the same checkout', () => {
+    write('project/.git/HEAD', 'ref: refs/heads/main\n');
+    write('project/deno.json', '{}');
+    write('project/web/package.json', '{}');
+    const file = write('project/web/src/main.ts', '');
+    expect(selectServerConfig(file, DEFAULT_SERVERS)?.id).toBe('deno');
+  });
+
+  it('ignores a deno.json above the checkout', () => {
+    write('deno.json', '{}');
+    write('project/.git/HEAD', 'ref: refs/heads/main\n');
+    write('project/package.json', '{}');
+    const file = write('project/src/main.ts', '');
+    expect(selectServerConfig(file, DEFAULT_SERVERS)?.id).toBe('typescript');
+  });
+
   it('falls back to the base server without any marker', () => {
     const file = write('bare/main.ts', '');
     expect(selectServerConfig(file, DEFAULT_SERVERS)?.id).toBe('typescript');

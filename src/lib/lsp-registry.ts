@@ -7,7 +7,9 @@
  * not keep a second server fleet alive next to opencode's own instances.
  */
 
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gitTopLevel, isWithin } from './project-git';
 import { LspClient } from './lsp-client';
 import { logDebugEvent } from './debug-logger';
 import { probeSucceeds } from './binary-probe';
@@ -34,6 +36,8 @@ export interface ServerConfig {
   /** Files that mark the project root for this server. */
   rootMarkers?: string[];
   rootStrategy?: RootStrategy;
+  /** Its marker counts for every file below it in the checkout, also past nearer markers. */
+  coversSubfolders?: boolean;
   /** Hint for installing the server (shown to the user if missing) */
   installHint?: string;
   /**
@@ -48,6 +52,8 @@ export interface ServerConfig {
 export interface LspRegistryOptions {
   /** Default idle timeout in ms. Negative disables idle shutdown. */
   idleTimeoutMs?: number;
+  /** Pause before a server that failed to start is tried again. */
+  retryAfterMs?: number;
 }
 
 export interface ResolveServerOptions {
@@ -76,6 +82,7 @@ interface PooledClient {
 // ────────────────────────────────────────────────────────────────
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 600_000;
+export const DEFAULT_RETRY_AFTER_MS = 60_000;
 
 export const DEFAULT_SERVERS: ServerConfig[] = [
   {
@@ -96,6 +103,7 @@ export const DEFAULT_SERVERS: ServerConfig[] = [
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs'],
     markers: ['deno.json', 'deno.jsonc'],
     rootMarkers: ['deno.json', 'deno.jsonc'],
+    coversSubfolders: true,
     installHint: 'Install Deno: https://deno.land/#installation',
   },
   {
@@ -168,6 +176,17 @@ export function selectServerConfig(filePath: string, configs: ServerConfig[]): S
 
   const candidates = configs.filter((config) => !config.disable && config.extensions.includes(ext));
   if (candidates.length === 0) return null;
+
+  // Only inside the checkout: a stray marker further up (a home folder) does not count.
+  const top = gitTopLevel(dirname(resolve(filePath)));
+  if (top !== null) {
+    const covering = candidates.findLast((config) => {
+      if (!config.coversSubfolders || !config.markers) return false;
+      const hit = nearestMarker(filePath, config.markers);
+      return hit !== null && isWithin(top, resolve(hit.root));
+    });
+    if (covering) return covering;
+  }
 
   let best: { config: ServerConfig; distance: number; index: number } | null = null;
   for (let index = 0; index < candidates.length; index++) {
@@ -243,13 +262,15 @@ const poolKey = (filePath: string, config: ServerConfig): string =>
 export class LspRegistry {
   private baseConfigs: ServerConfig[];
   private clients = new Map<string, PooledClient>();
-  /** Servers that did not start, by pool key: not spawned again until a reload. */
-  private broken = new Set<string>();
+  /** Servers that did not start, by pool key: spawned again only after a pause. */
+  private broken = new Map<string, { since: number; reason: () => string }>();
+  private retryAfterMs: number;
   private defaultIdleTimeoutMs: number;
 
   constructor(configs: ServerConfig[] = DEFAULT_SERVERS, options: LspRegistryOptions = {}) {
     this.baseConfigs = configs.map(cloneConfig);
     this.defaultIdleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.retryAfterMs = options.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
   }
 
   private runtimeFor(
@@ -275,9 +296,10 @@ export class LspRegistry {
   /** How to word "no client" for a configured server. */
   whyUnavailable(filePath: string, configRoot?: string): string {
     const config = this.findConfig(filePath, configRoot);
-    return config && this.broken.has(poolKey(filePath, config))
-      ? 'failed to start and is not tried again until a restart'
-      : 'is not installed';
+    const failed = config && this.broken.get(poolKey(filePath, config));
+    if (!failed) return 'is not installed';
+    const wait = Math.max(0, Math.ceil((failed.since + this.retryAfterMs - Date.now()) / 1000));
+    return `failed to start (${failed.reason()}); it is tried again in ${wait} s`;
   }
 
   /**
@@ -303,7 +325,9 @@ export class LspRegistry {
     const root = resolveProjectRoot(filePath, config);
     const serverId = config.id ?? config.command.join(' ');
     const key = poolKey(filePath, config);
-    if (this.broken.has(key)) return null;
+    const failed = this.broken.get(key);
+    if (failed && Date.now() - failed.since < this.retryAfterMs) return null;
+    this.broken.delete(key);
 
     // resolveServer is synchronous end-to-end: there is no await between the
     // pool lookup and the set, so concurrent callers cannot double-spawn.
@@ -330,12 +354,23 @@ export class LspRegistry {
       rootUri: pathToFileURL(root).href,
       initializationOptions: config.initializationOptions,
     });
+    const markBroken = (): void => {
+      this.broken.set(key, { since: Date.now(), reason: () => client.startFailure });
+    };
     if (!client.isRunning) {
-      this.broken.add(key);
+      markBroken();
       return null;
     }
     void client.started().then((ok) => {
-      if (!ok) this.broken.add(key);
+      if (ok) return;
+      // A later try under the same key must not be touched by this one.
+      const pooled = this.clients.get(key);
+      if (pooled && pooled.client !== client) return;
+      markBroken();
+      // A server that answers nothing useful must not stay in the pool.
+      if (pooled) this.clearTimer(pooled);
+      this.clients.delete(key);
+      void client.shutdown().catch(() => {});
     });
 
     const entry: PooledClient = {

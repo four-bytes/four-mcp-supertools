@@ -7,6 +7,7 @@
  */
 
 import { logDebugEvent } from './debug-logger';
+import { stripVTControlCharacters } from 'node:util';
 import { abortable, currentSignal } from './lsp-abort';
 import { CommandRunner } from './lsp-command';
 
@@ -231,6 +232,10 @@ export class LspClient {
   private held = new Map<string, Diagnostic[]>();
   private progress = new Set<number | string>();
   private handshakeFailed = false;
+  private startError = '';
+  private stderrTail = '';
+  private stderrReader: { cancel(): Promise<void> } | null = null;
+  private stderrRead: Promise<void> = Promise.resolve();
   private initializationOptions: Record<string, unknown> | undefined;
   /** When the handshake ended, and whether the server has reported any work since. */
   private readyAt = 0;
@@ -257,13 +262,16 @@ export class LspClient {
       this.proc = Bun.spawn(serverCommand, {
         stdin: 'pipe',
         stdout: 'pipe',
-        stderr: 'ignore',
+        stderr: 'pipe',
         env: opts?.env,
       });
 
       this.readLoopRunning = false;
       this.shutdownRequested = false;
       this.handshakeFailed = false;
+      this.startError = '';
+      this.stderrTail = '';
+      this.stderrRead = this.keepStderr(this.proc.stderr as ReadableStream<Uint8Array>);
       logDebugEvent('lsp.spawn.ok', { command: serverCommand[0], pid: this.proc.pid });
       this.serverCapabilities = null;
       this.initializationOptions = opts?.initializationOptions;
@@ -276,8 +284,51 @@ export class LspClient {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('lsp.spawn.error', { command: serverCommand[0], error: msg });
+      this.startError = msg;
       this.proc = null;
     }
+  }
+
+  /** Drains stderr, so the server never blocks on it, and keeps its last words. */
+  private async keepStderr(stream: ReadableStream<Uint8Array> | undefined): Promise<void> {
+    if (!stream) return;
+    const decoder = new TextDecoder();
+    const reader = stream.getReader();
+    this.stderrReader = reader;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        this.stderrTail = (this.stderrTail + decoder.decode(value, { stream: true })).slice(-2000);
+      }
+    } catch {
+      // The process is gone.
+    }
+  }
+
+  /**
+   * Why the server did not start, in one line. What the server printed is quoted
+   * as such and cut down: a checkout can influence it.
+   */
+  get startFailure(): string {
+    const lines = stripVTControlCharacters(this.stderrTail)
+      .replace(/[^\P{Cc}\n]/gu, ' ')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const said = lines.findLast((line) => /error|cannot|not found|failed|no such/i.test(line));
+    const quoted = (said ?? lines.at(-1))?.slice(0, 200);
+    return [this.startError || 'no handshake', quoted && `server output: "${quoted}"`]
+      .filter(Boolean)
+      .join('; ');
+  }
+
+  /** Waits for the handshake; null when the server is usable, else why not. */
+  async failure(): Promise<string | null> {
+    await this._ensureInitialized();
+    if (await this.started()) return null;
+    await Promise.race([this.stderrRead, Bun.sleep(200)]);
+    return this.startFailure;
   }
 
   /**
@@ -396,6 +447,7 @@ export class LspClient {
       const msg = err instanceof Error ? err.message : String(err);
       logDebugEvent('lsp.initialize.error', { rootUri, error: msg });
       this.handshakeFailed = !this.shutdownRequested;
+      this.startError = msg;
       return {};
     }
   }
@@ -891,6 +943,8 @@ export class LspClient {
       pending.reject(new Error('LSP client shutting down'));
     }
     this.pending.clear();
+    // A child of the server may still hold the pipe open.
+    void this.stderrReader?.cancel().catch(() => {});
     this.proc = null;
     this._initPromise = null;
     logDebugEvent('lsp.shutdown', {});
