@@ -42,7 +42,6 @@ bare tool names.
 | `gate_verify` | recompute the working-tree fingerprint without running the gate; reports `fresh-green`, `fresh-red`, `stale` or `missing` |
 | `lint_file` | run the auto-detected linter on one file (ESLint, tsc, Deno, PHPStan/pint, golangci-lint, cargo clippy, Ruff) and return errors/warnings |
 | `run_tests` | run the one test file given in `test_file` (required; Bun, PHPUnit, Jest, Vitest, Go, Cargo, Deno) and return a pass/fail summary with failure details |
-
 | `symbol_lookup` | a function, type or method by name: definition, signature, all uses, implementations |
 | `lsp_references`, `lsp_hover` | uses of and information about the symbol at a position |
 | `file_outline` | the symbols of one file |
@@ -67,7 +66,9 @@ project's gate steps (for example `bun install --frozen-lockfile`, `bun run lint
 `lint_file` and `run_tests` invoke linters and test commands. An MCP tool call is
 not covered by Claude Code's `Edit`/`Write` permission category, so review the
 tools before use in untrusted projects: a repository can define scripts in
-`package.json` or `.supertools.json` that the gate runs.
+`package.json` or `.supertools.json` that the gate runs. The navigation tools start
+language servers on the project; `lsp_code_action` with `mode: "apply"` writes project
+files and can run commands of the language server.
 
 ## Requirements
 
@@ -150,8 +151,8 @@ verifies:
 
 - **Static:** the manifest (`four-supertools`, semver version equal to
   `package.json`, Apache-2.0, author "Four Bytes"), `.mcp.json` exactly one
-  `four-supertools` server with the launch line above (args exactly the three
-  expected entries), no absolute path, no `--groups`, no `timeout`, no `env`;
+  `four-supertools` server with the launch line above (args exactly the
+  expected entries, `--groups gate,lsp` included), no absolute path, no `timeout`, no `env`;
   `BUNDLE.json` fields, safe file names, 64-hex sha256 per file, matching hashes,
   the three bundle files are listed and no unlisted file in `server/`.
 - **Freshness:** runs `bun run build` and requires every bundled file to match the
@@ -160,14 +161,13 @@ verifies:
   the names to `tests/fixtures/claude-plugin-tools.txt`.
 - **Live 1:** launches the real `${…}`-substituted `.mcp.json` command over stdio
   and requires `initialize` + `tools/list`
-  to return server `four-mcp-supertools` and exactly `gate_run`, `gate_verify`,
-  `lint_file`, `run_tests`.
+  to return server `four-mcp-supertools` and exactly the ten gate and navigation tools.
 - **Live 2:** calls `gate_verify` against an empty temporary git repo and requires
   a non-error result starting with `missing`.
 - **`--selftest`:** copies the repo four times into a
   temp dir and requires the gate to fail on a tampered `server/mcp.js`
   (`bundle hash mismatch`), an absolute `args[0]` (`args[0] is`), a
-  `--groups auto` launch (`--groups`) and an extra `--root` launch
+  `--groups auto` launch (`args are exactly`) and an extra `--root` launch
   (`args are exactly`).
 
 The check belongs to the release flow, not to the repository gate: between two
