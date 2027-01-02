@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -380,5 +380,45 @@ describe('run_tests Deno support', () => {
       0
     );
     expect(result).toStartWith('✅');
+  });
+});
+
+describe('bun runs (#225)', () => {
+  const run = async (source: string, filter?: string): Promise<string> => {
+    const dir = mkdtempSync(join(tmpdir(), 'run-tests-bun-'));
+    const file = join(dir, 'a.test.ts');
+    writeFileSync(file, `import { test, expect } from 'bun:test';\n${source}`);
+    try {
+      const result = await runTestsTool.execute(
+        { test_file: file, filter, framework: 'bun', directory: dir },
+        { directory: dir } as never
+      );
+      return typeof result === 'string' ? result : result.output;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const TWO = "test('fine one', () => {});\ntest('broken one', () => { expect(1).toBe(2); });\n";
+
+  it('names the failure and leaves the passing test out', async () => {
+    const said = await run(TWO);
+    expect(said).toStartWith('Test results: FAILED');
+    expect(said).toContain('(fail) broken one');
+    expect(said).toContain('Expected: 2');
+    expect(said).not.toContain('(pass)');
+  });
+
+  it('keeps every failed name when the output is cut', async () => {
+    const many = Array.from(
+      { length: 20 },
+      (_, i) => `test('broken ${i}', () => { expect(1).toBe(2); });`
+    ).join('\n');
+    const said = await run(many);
+    for (let i = 0; i < 20; i++) expect(said).toContain(`(fail) broken ${i}`);
+    expect(said).toContain('earlier lines omitted');
+  });
+
+  it('runs only the filtered test', async () => {
+    expect(await run(TWO, 'fine')).toStartWith('✅ 1 pass, 0 fail');
   });
 });

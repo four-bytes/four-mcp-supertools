@@ -4,6 +4,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `run_tests` runs bun tests again, filtered by test name, and reports failures with their messages (#225).
 - Run from a checkout of these tools, the TypeScript server also starts in a project that has no
   `typescript` of its own yet (#223).
 - New tool `symbol_lookup`: by name, without a position — signature and doc, uses grouped by file and
