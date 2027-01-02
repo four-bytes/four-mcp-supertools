@@ -7,7 +7,8 @@
  * not keep a second server fleet alive next to opencode's own instances.
  */
 
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gitTopLevel, isWithin } from './project-git';
 import { LspClient } from './lsp-client';
@@ -256,13 +257,15 @@ export function applyServerOverrides(
 // LspRegistry
 // ────────────────────────────────────────────────────────────────
 
-/** A TypeScript 5 next to these tools, if the checkout has one installed. */
-function ownTsserver(): string | null {
-  try {
-    return Bun.resolveSync('typescript/lib/tsserver.js', import.meta.dir);
-  } catch {
-    return null;
-  }
+/**
+ * A TypeScript 5 next to these tools, if one is installed there. Looked up on
+ * disk: `Bun.resolveSync` would fetch a missing package from the registry.
+ */
+function ownTsserver(from = import.meta.dir): string | null {
+  const path = join(from, 'node_modules', 'typescript', 'lib', 'tsserver.js');
+  if (existsSync(path)) return path;
+  const parent = dirname(from);
+  return parent === from ? null : ownTsserver(parent);
 }
 
 /**

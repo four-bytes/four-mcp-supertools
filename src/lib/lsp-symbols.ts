@@ -49,7 +49,7 @@ export function parseQuery(input: string): Query | null {
     .split(/::|->|\\|\.|#/)
     .filter(Boolean);
   const name = parts.pop()?.replace(/^\$/, '');
-  const container = parts.pop() ?? null;
+  const container = parts.pop()?.replace(/^\$/, '') ?? null;
   const plain = (word: string): boolean => /^[\p{L}\p{N}_]+$/u.test(word);
   if (!name || !plain(name) || (container !== null && !plain(container))) return null;
   return { name, container };

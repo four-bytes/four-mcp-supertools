@@ -55,6 +55,7 @@ describe('names', () => {
     expect(parseQuery('a b')).toBeNull();
     expect(parseQuery('(*English).Greet')).toEqual({ name: 'Greet', container: 'English' });
     expect(parseQuery('a*b.Greet')).toBeNull();
+    expect(parseQuery('$this->book')).toEqual({ name: 'book', container: 'this' });
   });
 
   test('match gopls receivers, PHP properties and flat symbol lists', () => {
