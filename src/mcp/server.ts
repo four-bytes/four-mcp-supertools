@@ -90,7 +90,9 @@ const MAY_BE_CUT = new Set([
   'lsp_hover',
   'lsp_references',
   'run_tests',
+  'solution_confidence',
   'sonar_search',
+  'term_run',
 ]);
 
 /** Tracks running `tools/call` handlers so that shutdown can wait for them. */

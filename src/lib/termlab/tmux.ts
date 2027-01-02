@@ -4,6 +4,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { onStop } from '../children';
 
 export interface TmuxResult {
   exitCode: number;
@@ -180,6 +181,7 @@ export class TmuxSession {
   private readonly cwd?: string;
   private readonly env?: Record<string, string>;
   private readonly runner: TmuxRunner;
+  private forget: () => void = () => {};
   private readonly timeoutMs: number;
   private width: number;
   private height: number;
@@ -209,6 +211,10 @@ export class TmuxSession {
   }
 
   async start(): Promise<void> {
+    // The tmux server is its own daemon: a process that ends mid-call has to kill it.
+    if (this.runner === defaultTmuxRunner) {
+      this.forget = onStop(() => void Bun.spawnSync(this.argv('kill-server'), { timeout: 2000 }));
+    }
     const args = this.argv(
       'new-session',
       '-d',
@@ -302,6 +308,7 @@ export class TmuxSession {
 
   /** Idempotent, never throws: callers rely on try/finally teardown. */
   async kill(): Promise<void> {
+    this.forget();
     try {
       await this.run(this.argv('kill-server'), Math.min(this.timeoutMs, KILL_TIMEOUT_MS));
     } catch {

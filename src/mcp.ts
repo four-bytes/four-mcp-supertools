@@ -14,7 +14,7 @@
 // bundle reads zod schemas at module init, before zod's lazy init otherwise runs.
 import './mcp/adapter';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { stopChildren } from './lib/children';
+import { refuseNewChildren, stopChildren, useProcessGroups } from './lib/children';
 import { peekLspRegistry } from './lib/lsp-registry';
 import type { RegistryLogger } from './lib/modules/registry';
 import { assertRoot, parseArgs, USAGE, UsageError } from './mcp/args';
@@ -121,6 +121,7 @@ export async function main(
     throw error;
   }
 
+  useProcessGroups();
   const built = await buildMcpServer({ root, groups: args.groups, logger });
   await built.server.connect(new StdioServerTransport());
 
@@ -140,6 +141,7 @@ export async function main(
         await within(built.inFlight.settled(), IN_FLIGHT_GRACE_MS);
         if (built.inFlight.writing() > 0) await within(built.inFlight.written(), WRITE_LIMIT_MS);
 
+        refuseNewChildren();
         deadline = setTimeout(() => process.exit(0), SHUTDOWN_DEADLINE_MS);
         stopChildren('SIGTERM');
         const lspShutdown =
@@ -156,6 +158,9 @@ export async function main(
 
   // Whatever ignored the request to stop goes with the process.
   process.on('exit', () => stopChildren('SIGKILL'));
+  // A client that is gone breaks the pipe; unhandled, that ends the process mid-write.
+  process.stdout.on('error', shutdown);
+  process.stderr.on('error', () => {});
   process.stdin.on('end', shutdown);
   process.stdin.on('close', shutdown);
   process.on('SIGINT', shutdown);

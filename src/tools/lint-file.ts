@@ -138,6 +138,9 @@ export function findVendorBinary(
   return null;
 }
 
+/** A linter that runs longer is stopped; the shorter per-linter values were never enforced. */
+export const lintLimits = { floorMs: 180000, capMs: Number.POSITIVE_INFINITY };
+
 async function runCommand(
   cmd: string[],
   cwd: string,
@@ -150,13 +153,21 @@ async function runCommand(
     return { output: err instanceof Error ? err.message : String(err), exitCode: 127 };
   }
   const { pid } = proc;
-  const timer = setTimeout(() => signalGroup(pid, 'SIGKILL'), timeout);
+  const limit = Math.min(Math.max(timeout, lintLimits.floorMs), lintLimits.capMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    signalGroup(pid, 'SIGKILL');
+  }, limit);
   try {
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
-    return { output: stdout + stderr, exitCode: await proc.exited };
+    const exitCode = await proc.exited;
+    // Cut-off output parses as "no findings".
+    if (timedOut) throw new Error(`${cmd.join(' ')} did not finish within ${limit / 1000} s`);
+    return { output: stdout + stderr, exitCode };
   } finally {
     clearTimeout(timer);
   }

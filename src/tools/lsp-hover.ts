@@ -157,6 +157,20 @@ const lspHoverDefinition = tool({
       };
     }
 
+    const failure = await client.failure();
+    if (failure !== null) {
+      return {
+        title: 'LSP Hover — Server Failed',
+        output: JSON.stringify({
+          available: false,
+          file: file_path,
+          position: { line, character },
+          hint: `The language server failed to start: ${failure}.`,
+        } satisfies LspHoverOutput),
+        metadata: {},
+      };
+    }
+
     // Ensure document is open (async to wait for LSP handshake)
     await client.openDocument(uri, fileText, languageId);
 

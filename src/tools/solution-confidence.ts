@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
-import { spawnTracked } from '../lib/children';
+import { signalGroup, spawnTracked } from '../lib/children';
 import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
 import { detectFramework, type TestFramework } from './run-tests';
@@ -35,7 +35,7 @@ async function runWithTimeout(
 
   const timeout = new Promise<never>((_, reject) =>
     setTimeout(() => {
-      proc.kill();
+      signalGroup(proc.pid, 'SIGTERM');
       reject(
         new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${cmd.join(' ')}`)
       );

@@ -705,6 +705,7 @@ function collect(stream: ReadableStream<Uint8Array>): {
 
 export const defaultGateRunner: GateRunner = async (command, options) => {
   const proc = spawnTracked(command, {
+    detached: true,
     cwd: options.cwd,
     env: options.env,
     stdout: 'pipe',

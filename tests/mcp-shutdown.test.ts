@@ -4,10 +4,12 @@
 import { tool } from '@opencode-ai/plugin';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { signalGroup, spawnTracked, stopChildren } from '../src/lib/children';
+import { signalGroup, spawnTracked, stopChildren, useProcessGroups } from '../src/lib/children';
+import { lintFileTool, lintLimits } from '../src/tools/lint-file';
 import { buildMcpServer } from '../src/mcp/server';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -385,6 +387,52 @@ describe('MCP shutdown', () => {
 });
 
 describe('MCP shutdown and running calls', () => {
+  it('ends in order when the client stops reading', async () => {
+    const { dir } = createProject('normal');
+    // node's pipes: Bun's `stdout.cancel()` leaves the read end open
+    const child = spawn('bun', [builtMcp, '--root', dir, '--groups', 'lsp'], { cwd: dir });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    const exited = new Promise((done) => child.on('exit', (code) => done(code)));
+    await waitUntil(() => stderr.includes('server ready'), 8000, 'server not ready');
+    child.stdout.destroy();
+    const params = {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'gone', version: '0.0.0' },
+    };
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params })}\n`
+    );
+    const code = await Promise.race([exited, Bun.sleep(5000).then(() => 'alive')]);
+    child.kill('SIGKILL');
+    expect(stderr).not.toContain('EPIPE');
+    expect(code).toBe(0);
+  }, 20_000);
+
+  it.skipIf(!Bun.which('php'))(
+    'reports a linter that was cut off instead of no findings',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'supertools-lint-limit-'));
+      dirs.push(dir);
+      writeFileSync(join(dir, 'a.php'), '<?php\n');
+      mkdirSync(join(dir, 'vendor/bin'), { recursive: true });
+      writeFileSync(join(dir, 'vendor/bin/phpstan'), '<?php sleep(30);\n', { mode: 0o755 });
+      const { floorMs, capMs } = lintLimits;
+      Object.assign(lintLimits, { floorMs: 0, capMs: 200 });
+      try {
+        const result = await lintFileTool.execute(
+          { file_path: join(dir, 'a.php'), linter: 'phpstan', directory: dir },
+          { directory: dir, abort: new AbortController().signal } as never
+        );
+        expect(JSON.stringify(result)).toContain('did not finish within');
+      } finally {
+        Object.assign(lintLimits, { floorMs, capMs });
+      }
+    },
+    45_000
+  );
+
   it('keeps writing calls apart from those that may be cut off', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'supertools-write-'));
     const target = join(dir, 'out.txt');
@@ -430,6 +478,7 @@ describe('MCP shutdown and running calls', () => {
   });
 
   it('stops the process group of a running command', async () => {
+    useProcessGroups();
     const proc = spawnTracked(['sh', '-c', 'sleep 30 & wait'], { stdout: 'pipe', stderr: 'pipe' });
     await Bun.sleep(100);
     expect(signalGroup(proc.pid, 0)).toBe(true);

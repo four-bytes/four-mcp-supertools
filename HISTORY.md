@@ -6,8 +6,12 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 - On shutdown the MCP server finishes calls that write before it ends, takes no new ones, and stops the
   commands it started together with their process groups (#214).
+- A client that stops reading no longer crashes the server; `lint_file` reports a linter that ran out of
+  time instead of "no errors" (#214).
 - The MCP server ends when stdin closes or SIGINT, SIGTERM or SIGHUP arrives, shuts down the
   language servers it started and exits within about 3 s even when a call or a server hangs (#214).
+- LSP: `deno lsp` serves every file below a `deno.json(c)` in the checkout; a server that failed to
+  start is tried again after a minute, and the answer names the reason (#216).
 - `lsp_references` no longer reports a partial list as complete: the TypeScript server's syntax-only
   helper is off, the tool waits until the project is loaded, a request without an answer is an error
   instead of "no references", and `complete`/`unconfirmed` name files the server did not cover (#215).
