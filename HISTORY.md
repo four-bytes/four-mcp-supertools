@@ -4,6 +4,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- The Claude Code plugin also ships the code navigation tools (`--groups gate,lsp`) (#219).
 - `lsp_diagnostics` no longer calls a file clean on an empty first answer, or when the server did
   not answer (#229).
 - `symbol_lookup` lists the mentions in the checkout of a name declared in a dependency, and does

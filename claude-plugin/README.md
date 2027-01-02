@@ -1,7 +1,8 @@
 # four-supertools
 
 > Claude Code plugin that exposes the `four-mcp-supertools` quality-gate server —
-> `gate_run`, `gate_verify`, `lint_file`, `run_tests` — from a bundled self-contained server.
+> `gate_run`, `gate_verify`, `lint_file`, `run_tests` — and its code navigation tools, from a
+> bundled self-contained server.
 
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
 [![status](https://img.shields.io/badge/status-v0.22.3-yellow)](#status)
@@ -41,6 +42,15 @@ bare tool names.
 | `gate_verify` | recompute the working-tree fingerprint without running the gate; reports `fresh-green`, `fresh-red`, `stale` or `missing` |
 | `lint_file` | run the auto-detected linter on one file (ESLint, tsc, Deno, PHPStan/pint, golangci-lint, cargo clippy, Ruff) and return errors/warnings |
 | `run_tests` | run the one test file given in `test_file` (required; Bun, PHPUnit, Jest, Vitest, Go, Cargo, Deno) and return a pass/fail summary with failure details |
+
+| `symbol_lookup` | a function, type or method by name: definition, signature, all uses, implementations |
+| `lsp_references`, `lsp_hover` | uses of and information about the symbol at a position |
+| `file_outline` | the symbols of one file |
+| `lsp_diagnostics`, `lsp_code_action` | the language server's findings and fixes |
+
+The navigation tools use the language servers installed on the machine (`gopls`,
+`intelephense`, `typescript-language-server`, `deno`, …). The plugin ships none of them and no
+`typescript`: a TypeScript project needs its own installed.
 
 `.supertools.json` is revalidated via `stat` (`mtimeMs` + `size`) on calls that
 read the config, such as `gate_run`; creating, editing or deleting it takes effect
@@ -87,11 +97,10 @@ A refreshed server bundle is not picked up until the client reconnects
 The server is launched as:
 
 ```
-bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root "${CLAUDE_PROJECT_DIR}"
+bun ${CLAUDE_PLUGIN_ROOT}/server/mcp.js --root "${CLAUDE_PROJECT_DIR}" --groups gate,lsp
 ```
 
-- **No `--groups`** — the MCP server defaults to the `gate` group and serves
-  exactly the four tools above.
+- **`--groups gate,lsp`** — the gate tools and the code navigation tools, nothing else.
 - **No `timeout`** — `.mcp.json` sets no per-server timeout override. Claude Code
   still enforces its 30-minute idle limit on MCP tool calls (see
   [time limits on MCP tool calls](https://code.claude.com/docs/en/mcp.md#time-limits-on-mcp-tool-calls)).

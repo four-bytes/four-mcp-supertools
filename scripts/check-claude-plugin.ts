@@ -9,8 +9,8 @@
 //
 // Checks the plugin manifest, the .mcp.json launch line, the committed server
 // bundle and its per-file SHA-256, that the bundle is fresh against a fresh
-// `bun run build`, and that the bundled server serves exactly the four gate
-// tools over a real stdio dialog (tools/list plus gate_verify on an empty git
+// `bun run build`, and that the bundled server serves exactly the gate and
+// navigation tools over a real stdio dialog (tools/list plus gate_verify on an empty git
 // repository, which must report `missing`).
 //
 // `--selftest` copies this repo four times into a temp dir (excluding .git,
@@ -41,7 +41,18 @@ const BUNDLE = join(SERVER_DIR, 'BUNDLE.json');
 
 const EXPECTED_NAME = 'four-supertools';
 const EXPECTED_SERVER_NAME = 'four-mcp-supertools';
-const EXPECTED_TOOLS = ['gate_run', 'gate_verify', 'lint_file', 'run_tests'];
+const EXPECTED_TOOLS = [
+  'gate_run',
+  'gate_verify',
+  'lint_file',
+  'run_tests',
+  'lsp_references',
+  'symbol_lookup',
+  'lsp_hover',
+  'file_outline',
+  'lsp_code_action',
+  'lsp_diagnostics',
+];
 const STDIO_TIMEOUT_MS = 15_000;
 const GATE_TIMEOUT_MS = 120_000;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -168,7 +179,7 @@ async function selftest(): Promise<number> {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { args: string[] }>;
       parsed[EXPECTED_NAME]!.args.push('--groups', 'auto');
       writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`);
-      record('groups override', runGateIn(root), '--groups', 'a --groups launch');
+      record('groups override', runGateIn(root), 'args are exactly', 'a widened --groups launch');
     }
 
     // d. extra --root — `.mcp.json` appends a duplicate --root pair; the args
@@ -330,6 +341,8 @@ const expectedArgs = [
   '${CLAUDE_PLUGIN_ROOT}/server/mcp.js',
   '--root',
   '${CLAUDE_PROJECT_DIR}',
+  '--groups',
+  'gate,lsp',
 ];
 const exactArgs =
   args.length === expectedArgs.length &&
@@ -347,15 +360,6 @@ expect(
   `absolute entries: ${JSON.stringify(absolute)}`,
 );
 
-const groups = stringArgs.filter(
-  (value) => value === '--groups' || value.startsWith('--groups='),
-);
-expect(
-  'args do not carry --groups',
-  groups.length === 0,
-  `args must not carry --groups (found ${JSON.stringify(groups)} in ${JSON.stringify(stringArgs)})`,
-);
-
 expect(
   'launch does not set timeout',
   launch !== undefined && !('timeout' in launch),
@@ -371,7 +375,7 @@ expect(
 // ---- tool list of the bundled server -----------------------------------
 
 const TOOL_VECTOR = join(ROOT, 'tests', 'fixtures', 'claude-plugin-tools.txt');
-const listed = Bun.spawnSync(['bun', join(SERVER_DIR, 'mcp.js'), '--root', ROOT, '--list-tools'], {
+const listed = Bun.spawnSync(['bun', join(SERVER_DIR, 'mcp.js'), '--root', ROOT, '--groups', 'gate,lsp', '--list-tools'], {
   stdout: 'pipe',
   stderr: 'pipe',
   timeout: STDIO_TIMEOUT_MS,
