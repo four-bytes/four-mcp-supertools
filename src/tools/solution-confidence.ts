@@ -33,14 +33,15 @@ async function runWithTimeout(
 ): Promise<CommandResult> {
   const proc = spawnTracked(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
 
-  const timeout = new Promise<never>((_, reject) =>
-    setTimeout(() => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
       signalGroup(proc.pid, 'SIGTERM');
       reject(
         new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${cmd.join(' ')}`)
       );
-    }, timeoutMs)
-  );
+    }, timeoutMs);
+  });
 
   const collect = async (): Promise<CommandResult> => {
     const stdout = await new Response(proc.stdout).text();
@@ -49,7 +50,8 @@ async function runWithTimeout(
     return { exitCode, output: `${stdout}\n${stderr}` };
   };
 
-  return Promise.race([collect(), timeout]);
+  // a late timer would signal a pid that may belong to someone else by now
+  return Promise.race([collect(), timeout]).finally(() => clearTimeout(timer));
 }
 
 export const solutionConfidenceTool = tool({
