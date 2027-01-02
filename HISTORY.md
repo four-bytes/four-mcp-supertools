@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `lsp_diagnostics` no longer calls a file clean on an empty first answer, or when the server did
+  not answer (#229).
 - `symbol_lookup` lists the mentions in the checkout of a name declared in a dependency, and does
   not call that answer complete (#227).
 - `run_tests` runs bun tests again, filtered by test name, and reports failures with their messages (#225).
