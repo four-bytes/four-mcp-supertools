@@ -135,6 +135,7 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 | **`file_outline`**    | ~95%          | Structure-only outline (symbols + line numbers), never file bodies            |
 | **`lsp_hover`**       | ~95%          | Type info and documentation for a symbol at a position                       |
 | **`lsp_references`**  | ~90%          | Find all references to a symbol; says when the list may be incomplete         |
+| **`symbol_lookup`**   | ~90%          | Definition, doc, uses and implementations of a symbol, by name                |
 | **`lsp_code_action`** | ~85%          | List/apply code actions for a range (extract, stub methods, organize imports) |
 | **`lsp_diagnostics`** | ~90%          | Errors/warnings/info/hints for a file or the workspace, filterable and capped |
 
@@ -973,7 +974,7 @@ Tools are grouped into modules that are selected per project. Configure them in
 | `core`     | 7 file-editing and meta tools                 | always on                              |
 | `gate`     | `gate_run`, `gate_verify`, `lint_file`, `run_tests` | always on in auto mode; companion unless excluded |
 | `search`   | `sonar_search`                                | always on in auto mode                 |
-| `lsp`      | `file_outline`, `lsp_hover`, `lsp_references`, `lsp_code_action`, `lsp_diagnostics` | always on in auto mode |
+| `lsp`      | `file_outline`, `lsp_hover`, `lsp_references`, `symbol_lookup`, `lsp_code_action`, `lsp_diagnostics` | always on in auto mode |
 | `typescript` | `rename_symbol` (via LSP; tsc/Deno support lives in `lint_file`/`run_tests`) | `tsconfig.json`, `package.json`, `deno.json(c)` |
 | `php`      | `extract_method`, `rename_symbol`, `move_class`, `change_route_path`, `apply_plan` | `composer.json`                      |
 | `go`       | `rename_symbol` (via LSP)                     | `go.mod`                               |

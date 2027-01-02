@@ -7,7 +7,8 @@
  * not keep a second server fleet alive next to opencode's own instances.
  */
 
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gitTopLevel, isWithin } from './project-git';
 import { LspClient } from './lsp-client';
@@ -256,6 +257,30 @@ export function applyServerOverrides(
 // LspRegistry
 // ────────────────────────────────────────────────────────────────
 
+/**
+ * A TypeScript 5 next to these tools, if one is installed there. Looked up on
+ * disk: `Bun.resolveSync` would fetch a missing package from the registry.
+ */
+function ownTsserver(from = import.meta.dir): string | null {
+  const path = join(from, 'node_modules', 'typescript', 'lib', 'tsserver.js');
+  if (existsSync(path)) return path;
+  const parent = dirname(from);
+  return parent === from ? null : ownTsserver(parent);
+}
+
+/**
+ * A fresh checkout or worktree has no `typescript` yet, and the server exits
+ * without one. The project's own version still wins.
+ */
+function withFallbackTypeScript(config: ServerConfig): Record<string, unknown> | undefined {
+  const options = config.initializationOptions;
+  if (config.command[0] !== 'typescript-language-server') return options;
+  const fallbackPath = ownTsserver();
+  if (fallbackPath === null) return options;
+  const tsserver = options?.['tsserver'] as Record<string, unknown> | undefined;
+  return { ...options, tsserver: { fallbackPath, ...tsserver } };
+}
+
 const poolKey = (filePath: string, config: ServerConfig): string =>
   `${config.id ?? config.command.join(' ')}::${resolveProjectRoot(filePath, config)}`;
 
@@ -291,6 +316,11 @@ export class LspRegistry {
    */
   findConfig(filePath: string, configRoot?: string): ServerConfig | null {
     return selectServerConfig(filePath, this.runtimeFor(filePath, configRoot).configs);
+  }
+
+  /** Every extension a server is configured for under this root, overrides included. */
+  extensions(root: string): string[] {
+    return this.runtimeFor(root, root).configs.flatMap((config) => config.extensions);
   }
 
   /** How to word "no client" for a configured server. */
@@ -352,7 +382,7 @@ export class LspRegistry {
     const client = new LspClient();
     client.spawn(config.command, {
       rootUri: pathToFileURL(root).href,
-      initializationOptions: config.initializationOptions,
+      initializationOptions: withFallbackTypeScript(config),
     });
     const markBroken = (): void => {
       this.broken.set(key, { since: Date.now(), reason: () => client.startFailure });

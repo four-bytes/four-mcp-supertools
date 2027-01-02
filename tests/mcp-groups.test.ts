@@ -7,7 +7,7 @@ import { buildGroupToolMap, buildToolMap } from '../src/lib/modules/registry';
 const fixture = (path: string) => new URL(`./fixtures/${path}`, import.meta.url).pathname;
 const logger = () => {};
 
-const BASE17 = [
+const BASE18 = [
   'append_file',
   'batch_edit',
   'batch_patch',
@@ -20,6 +20,7 @@ const BASE17 = [
   'lsp_diagnostics',
   'lsp_hover',
   'lsp_references',
+  'symbol_lookup',
   'run_tests',
   'smart_edit',
   'smart_patch',
@@ -42,15 +43,15 @@ const GATE4 = ['gate_run', 'gate_verify', 'lint_file', 'run_tests'];
 describe('gate module split — auto mode unchanged', () => {
   it('keeps the TypeScript fixture at base + rename_symbol', async () => {
     const tools = await buildToolMap(undefined, { directory: fixture('typescript'), logger });
-    expect(Object.keys(tools).sort()).toEqual([...BASE17, 'rename_symbol'].sort());
-    expect(Object.keys(tools)).toHaveLength(18);
+    expect(Object.keys(tools).sort()).toEqual([...BASE18, 'rename_symbol'].sort());
+    expect(Object.keys(tools)).toHaveLength(19);
   });
 
   it('keeps the PHP composer fixture at base + PHP refactoring tools', async () => {
     const tools = await buildToolMap(undefined, { directory: fixture('php/composer'), logger });
     expect(Object.keys(tools).sort()).toEqual(
       [
-        ...BASE17,
+        ...BASE18,
         'apply_plan',
         'change_route_path',
         'extract_method',
@@ -58,13 +59,13 @@ describe('gate module split — auto mode unchanged', () => {
         'rename_symbol',
       ].sort()
     );
-    expect(Object.keys(tools)).toHaveLength(22);
+    expect(Object.keys(tools)).toHaveLength(23);
   });
 
   it('keeps the Go fixture at base + rename_symbol', async () => {
     const tools = await buildToolMap(undefined, { directory: fixture('go'), logger });
-    expect(Object.keys(tools).sort()).toEqual([...BASE17, 'rename_symbol'].sort());
-    expect(Object.keys(tools)).toHaveLength(18);
+    expect(Object.keys(tools).sort()).toEqual([...BASE18, 'rename_symbol'].sort());
+    expect(Object.keys(tools)).toHaveLength(19);
   });
 
   it('keeps the separate modules:["core"] opencode selection at 11 tools', async () => {
@@ -101,6 +102,7 @@ describe('buildGroupToolMap — explicit groups without core/gate safety net', (
         'lsp_hover',
         'lsp_references',
         'rename_symbol',
+        'symbol_lookup',
       ].sort()
     );
     expect(names).not.toContain('extract_method');

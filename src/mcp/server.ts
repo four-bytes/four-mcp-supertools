@@ -92,6 +92,7 @@ const MAY_BE_CUT = new Set([
   'run_tests',
   'solution_confidence',
   'sonar_search',
+  'symbol_lookup',
   'term_run',
 ]);
 

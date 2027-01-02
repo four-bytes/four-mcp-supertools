@@ -22,7 +22,7 @@ describe('module registry — auto detection', () => {
     const tools = await buildToolMap(undefined, { directory: fixture('php/composer'), logger });
     const names = Object.keys(tools);
 
-    expect(names).toHaveLength(22);
+    expect(names).toHaveLength(23);
     expect(names).toContain('extract_method');
     expect(names).toContain('lsp_code_action');
     expect(names).toContain('lsp_diagnostics');
@@ -148,7 +148,7 @@ describe('module registry — disable option', () => {
     );
 
     expect(Object.keys(tools)).not.toContain('sonar_search');
-    expect(Object.keys(tools)).toHaveLength(21);
+    expect(Object.keys(tools)).toHaveLength(22);
     expect(warnings).toHaveLength(0);
   });
 

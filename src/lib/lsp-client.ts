@@ -417,7 +417,8 @@ export class LspClient {
         textDocument: {
           hover: { contentFormat: ['markdown', 'plaintext'] },
           references: {},
-          documentSymbol: {},
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+          implementation: { linkSupport: false },
           publishDiagnostics: { versionSupport: true },
           codeAction: {
             codeActionLiteralSupport: {
@@ -630,6 +631,30 @@ export class LspClient {
       timeout
     );
     return result ?? [];
+  }
+
+  /** Implementations of the symbol at a position; null when the server cannot tell. */
+  async implementations(
+    uri: string,
+    line: number,
+    character: number,
+    timeout = 20000
+  ): Promise<ReferenceResult | null> {
+    if (!this.proc) return null;
+    await this._ensureInitialized();
+    if (!this.serverCapabilities?.['implementationProvider']) return null;
+
+    try {
+      const result = await this.request<ReferenceResult | ReferenceResult[number] | null>(
+        'textDocument/implementation',
+        { textDocument: { uri }, position: { line, character } },
+        timeout
+      );
+      if (!result) return [];
+      return Array.isArray(result) ? result : [result];
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -905,15 +930,24 @@ export class LspClient {
     this.requireCapability('documentSymbolProvider', 'document symbols');
 
     try {
-      const result = await this.request<unknown[]>(
-        'textDocument/documentSymbol',
-        { textDocument: { uri } },
-        timeout
-      );
-      return result ?? [];
+      return await this.documentSymbolOrThrow(uri, timeout);
     } catch {
       return [];
     }
+  }
+
+  /** Like `documentSymbol`, for a caller to whom "no answer" is not "nothing declared". */
+  async documentSymbolOrThrow(uri: string, timeout = 10000): Promise<unknown[]> {
+    if (!this.proc) throw new Error('LSP server not running');
+    await this._ensureInitialized();
+    this.requireCapability('documentSymbolProvider', 'document symbols');
+
+    const result = await this.request<unknown[]>(
+      'textDocument/documentSymbol',
+      { textDocument: { uri } },
+      timeout
+    );
+    return result ?? [];
   }
 
   // ── Shutdown ───────────────────────────────────────────────
