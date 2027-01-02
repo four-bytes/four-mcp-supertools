@@ -183,6 +183,30 @@ describe('symbol_lookup', () => {
     expect(result.hint).not.toContain('were not checked');
     expect(result.hint).not.toContain('entries were not searched');
   }, 60000);
+
+  test('finds a declaration that only a generated file holds', async () => {
+    getLspRegistry().register({
+      command: ['bun', '-e', FAKE_SERVER],
+      languageId: 'fake',
+      extensions: ['.fake'],
+    });
+    const dir = checkout({
+      '.gitattributes': 'dist/* linguist-generated\n',
+      'dist/only.fake': 'export const main = 1;\n',
+    });
+    const result = await lookup(dir, 'main');
+    expect(result.definition?.at).toContain('dist/only.fake');
+  }, 60000);
+
+  test('nothing found is not complete while a generated file was too large', async () => {
+    const dir = checkout({
+      '.gitattributes': 'bundle.mts linguist-generated\n',
+      'bundle.mts': `export const hidden = 1;\n${' '.repeat(1_000_001)}`,
+    });
+    const result = await lookup(dir, 'hidden');
+    expect(result.complete).toBe(false);
+    expect(result.hint).toContain('Generated files were not searched');
+  });
 });
 
 const has = (command: string): boolean => Bun.which(command) !== null;

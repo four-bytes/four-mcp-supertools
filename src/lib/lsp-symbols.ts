@@ -124,8 +124,10 @@ export interface Candidates {
   /** Files that mention the name, likely declarations first. */
   likely: string[];
   other: string[];
+  /** Files marked linguist-generated that mention the name: asked only when no other declares it. */
+  fallback: string[];
   skipped: number;
-  /** Files marked linguist-generated, which are not searched. */
+  /** Files marked linguist-generated that are too large to search. */
   generated: number;
 }
 
@@ -183,7 +185,7 @@ export async function findCandidates(
   extensions: string[]
 ): Promise<Candidates | null> {
   const isFile = lstatSync(scope, { throwIfNoEntry: false })?.isFile() ?? false;
-  if (isFile) return { likely: [scope], other: [], skipped: 0, generated: 0 };
+  if (isFile) return { likely: [scope], other: [], fallback: [], skipped: 0, generated: 0 };
   const top = gitTopLevel(scope);
   const listed = top === null ? null : checkoutFiles(top);
   if (top === null || listed === null) return null;
@@ -199,7 +201,7 @@ export async function findCandidates(
     'mu'
   );
 
-  const result: Candidates = { likely: [], other: [], skipped: 0, generated: 0 };
+  const result: Candidates = { likely: [], other: [], fallback: [], skipped: 0, generated: 0 };
   const within = (path: string): boolean => path === scope || path.startsWith(scope + sep);
   if (scope !== top && !listed.some((file) => within(resolve(top, file)))) result.skipped++;
   const generated = generatedFiles(
@@ -223,18 +225,16 @@ export async function findCandidates(
         continue;
       }
       if (!searched.has(extname(path).toLowerCase())) continue;
-      if (generated.has(file)) {
-        result.generated++;
-        continue;
-      }
       total += stat.size;
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
-        result.skipped++;
+        if (generated.has(file)) result.generated++;
+        else result.skipped++;
         continue;
       }
       const text = await readFile(path, 'utf8');
       if (!text.includes(name) || !whole.test(text)) continue;
-      (declares.test(text) ? result.likely : result.other).push(path);
+      if (generated.has(file)) result.fallback.push(path);
+      else (declares.test(text) ? result.likely : result.other).push(path);
     } catch {
       // Deleted files are still in the index.
       if (lstatSync(path, { throwIfNoEntry: false })) result.skipped++;

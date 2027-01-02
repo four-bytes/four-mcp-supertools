@@ -133,7 +133,17 @@ function runGit(
   if (!git) return null;
 
   const result = Bun.spawnSync(
-    [git, '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    [
+      git,
+      '--no-pager',
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.attributesFile=/dev/null',
+      ...args,
+    ],
     {
       cwd,
       env: {
@@ -141,6 +151,7 @@ function runGit(
         LC_ALL: 'C',
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_ATTR_NOSYSTEM: '1',
         GIT_OPTIONAL_LOCKS: '0',
         GIT_NO_LAZY_FETCH: '1',
         // No transport at all, also for a git without the variable above.

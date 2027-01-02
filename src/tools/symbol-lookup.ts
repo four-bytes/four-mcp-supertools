@@ -141,7 +141,7 @@ const symbolLookupDefinition = tool({
     let unchecked = candidates.skipped;
     let unasked = 0;
     // Files without a line that looks like a declaration only when the others had none.
-    for (const group of [candidates.likely, candidates.other]) {
+    for (const group of [candidates.likely, candidates.other, candidates.fallback]) {
       if (named.length > 0) {
         unasked += group === candidates.other ? group.length : 0;
         continue;
@@ -223,7 +223,7 @@ const symbolLookupDefinition = tool({
               mentions: found.mentions,
             }
           : {}),
-        complete: !found && unchecked === 0,
+        complete: !found && unchecked === 0 && candidates.generated === 0,
         hint: [reason, ...notes].join(' '),
       });
     }
