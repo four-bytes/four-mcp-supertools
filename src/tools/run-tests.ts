@@ -82,10 +82,11 @@ export function buildTestCommand(
       return { cmd, timeout: 180000 };
     }
     case 'bun':
-      if (filter) {
-        return { cmd: ['bun', 'test', '--filter', filter, '--reporter', 'junit'], timeout: 120000 };
-      }
-      return { cmd: ['bun', 'test', testFile, '--reporter', 'junit'], timeout: 120000 };
+      // `--filter` selects workspaces; test names are matched with `-t`.
+      return {
+        cmd: ['bun', 'test', testFile, ...(filter ? ['-t', filter] : [])],
+        timeout: 120000,
+      };
     case 'vitest':
       if (filter) {
         return {
@@ -254,6 +255,18 @@ export function parseDenoTestOutput(output: string, exitCode: number | null): st
     return `Test run failed (exit ${exitCode}):\n${lines.slice(-20).join('\n')}`;
   }
   return `Test results: FAILED\n\n${relevant.join('\n')}`;
+}
+
+// bun test output: "(pass)"/"(fail)" lines, error blocks above each failure, " N pass" counts.
+export function parseBunTestOutput(output: string, exitCode: number | null): string {
+  const lines = output
+    .split('\n')
+    .filter((line) => line.trim() && !/^(bun test v|\(pass\) )/.test(line.trim()));
+  const counts = lines.filter((line) => /^\s*\d+ (pass|fail|skip|todo)$|^Ran \d+ /.test(line));
+  if (exitCode === 0) {
+    return `✅ ${counts.map((line) => line.trim()).join(', ') || 'All tests passed'}`;
+  }
+  return `Test results: FAILED (exit ${exitCode})\n\n${lines.slice(-80).join('\n')}`;
 }
 
 function parseTestOutput(output: string): string {
@@ -463,7 +476,9 @@ Returns structured output: pass/fail counts, failure details, execution time.`,
             ? parseCargoTestOutput(output, exitCode)
             : framework === 'deno'
               ? parseDenoTestOutput(output, exitCode)
-              : parseTestOutput(output);
+              : framework === 'bun'
+                ? parseBunTestOutput(output, exitCode)
+                : parseTestOutput(output);
 
       logDebugEvent('run_tests.complete', {
         test_file,
