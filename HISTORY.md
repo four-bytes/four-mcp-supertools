@@ -8,6 +8,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
   commands it started together with their process groups (#214).
 - The MCP server ends when stdin closes or SIGINT, SIGTERM or SIGHUP arrives, shuts down the
   language servers it started and exits within about 3 s even when a call or a server hangs (#214).
+- `lsp_references` no longer reports a partial list as complete: the TypeScript server's syntax-only
+  helper is off, the tool waits until the project is loaded, a request without an answer is an error
+  instead of "no references", and `complete`/`unconfirmed` name files the server did not cover (#215).
 - Tests no longer leave their folders in the temp directory (#211).
 
 - `change_route_path` previews return a `plan`; the new tool `apply_plan` writes exactly that, and

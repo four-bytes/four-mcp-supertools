@@ -134,7 +134,7 @@ authoritative tool stack in [AGENTS.md](AGENTS.md).
 | --------------------- | ------------- | ---------------------------------------------------------------------------- |
 | **`file_outline`**    | ~95%          | Structure-only outline (symbols + line numbers), never file bodies            |
 | **`lsp_hover`**       | ~95%          | Type info and documentation for a symbol at a position                       |
-| **`lsp_references`**  | ~90%          | Find all references to a symbol at a position                                 |
+| **`lsp_references`**  | ~90%          | Find all references to a symbol; says when the list may be incomplete         |
 | **`lsp_code_action`** | ~85%          | List/apply code actions for a range (extract, stub methods, organize imports) |
 | **`lsp_diagnostics`** | ~90%          | Errors/warnings/info/hints for a file or the workspace, filterable and capped |
 

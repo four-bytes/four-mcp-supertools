@@ -112,10 +112,10 @@ function isCheckoutOf(commonDir: string, dir: string): boolean {
 }
 
 /**
- * `git worktree list` with nothing inherited from the environment or the user's
- * and system configuration, and no `git` taken from the project itself.
+ * Runs git with nothing inherited from the environment or the user's and system
+ * configuration, and no `git` taken from the project itself. Null when it fails.
  */
-function listWorktrees(commonDir: string, top: string): string[] {
+function runGit(commonDir: string, top: string, cwd: string, args: string[]): string | null {
   const path = (process.env.PATH ?? '')
     .split(delimiter)
     .filter((entry) => {
@@ -124,23 +124,12 @@ function listWorktrees(commonDir: string, top: string): string[] {
     })
     .join(delimiter);
   const git = Bun.which('git', { PATH: path });
-  if (!git) return [];
+  if (!git) return null;
 
   const result = Bun.spawnSync(
-    [
-      git,
-      '--no-pager',
-      '-c',
-      'core.fsmonitor=false',
-      '-c',
-      'core.hooksPath=/dev/null',
-      `--git-dir=${commonDir}`,
-      'worktree',
-      'list',
-      '--porcelain',
-    ],
+    [git, '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
     {
-      cwd: dirname(commonDir),
+      cwd,
       env: {
         PATH: path,
         LC_ALL: 'C',
@@ -148,18 +137,44 @@ function listWorktrees(commonDir: string, top: string): string[] {
         GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_OPTIONAL_LOCKS: '0',
         GIT_NO_LAZY_FETCH: '1',
+        // No transport at all, also for a git without the variable above.
+        GIT_ALLOW_PROTOCOL: 'none',
       },
       stdout: 'pipe',
       stderr: 'ignore',
       timeout: GIT_TIMEOUT_MS,
     }
   );
-  if (result.exitCode !== 0) return [];
-  return result.stdout
-    .toString()
+  return result.exitCode === 0 ? result.stdout.toString() : null;
+}
+
+function listWorktrees(commonDir: string, top: string): string[] {
+  const args = [`--git-dir=${commonDir}`, 'worktree', 'list', '--porcelain'];
+  return (runGit(commonDir, top, dirname(commonDir), args) ?? '')
     .split('\n')
     .filter((line) => line.startsWith('worktree '))
     .map((line) => line.slice('worktree '.length));
+}
+
+/**
+ * Tracked and new, not ignored files of the checkout `top`, relative to it; null
+ * when they cannot be listed.
+ */
+export function checkoutFiles(top: string): string[] | null {
+  const common = linkedCommonDir(top) ?? mainCommonDir(top);
+  if (!common) return null;
+  const gitDir = gitFileTarget(top) ?? join(top, '.git');
+  const args = [
+    `--git-dir=${gitDir}`,
+    `--work-tree=${top}`,
+    'ls-files',
+    '-z',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+  ];
+  const listed = runGit(common, top, top, args);
+  return listed === null ? null : listed.split('\0').filter(Boolean);
 }
 
 /** Checkouts of the same repository as `top` that confirm they belong to it. */
