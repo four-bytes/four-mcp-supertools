@@ -4,6 +4,7 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- The TypeScript server also starts in a checkout that has no `typescript` of its own yet (#223).
 - New tool `symbol_lookup`: by name, without a position — signature and doc, uses grouped by file and
   implementations; several declarations are listed to choose from (#217).
 - On shutdown the MCP server finishes calls that write before it ends, takes no new ones, and stops the

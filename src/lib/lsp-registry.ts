@@ -256,6 +256,28 @@ export function applyServerOverrides(
 // LspRegistry
 // ────────────────────────────────────────────────────────────────
 
+/** A TypeScript 5 next to these tools, if the checkout has one installed. */
+function ownTsserver(): string | null {
+  try {
+    return Bun.resolveSync('typescript/lib/tsserver.js', import.meta.dir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A fresh checkout or worktree has no `typescript` yet, and the server exits
+ * without one. The project's own version still wins.
+ */
+function withFallbackTypeScript(config: ServerConfig): Record<string, unknown> | undefined {
+  const options = config.initializationOptions;
+  if (config.command[0] !== 'typescript-language-server') return options;
+  const fallbackPath = ownTsserver();
+  if (fallbackPath === null) return options;
+  const tsserver = options?.['tsserver'] as Record<string, unknown> | undefined;
+  return { ...options, tsserver: { fallbackPath, ...tsserver } };
+}
+
 const poolKey = (filePath: string, config: ServerConfig): string =>
   `${config.id ?? config.command.join(' ')}::${resolveProjectRoot(filePath, config)}`;
 
@@ -357,7 +379,7 @@ export class LspRegistry {
     const client = new LspClient();
     client.spawn(config.command, {
       rootUri: pathToFileURL(root).href,
-      initializationOptions: config.initializationOptions,
+      initializationOptions: withFallbackTypeScript(config),
     });
     const markBroken = (): void => {
       this.broken.set(key, { since: Date.now(), reason: () => client.startFailure });

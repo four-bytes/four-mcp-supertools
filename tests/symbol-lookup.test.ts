@@ -189,6 +189,18 @@ describe.skipIf(!has('typescript-language-server'))('symbol_lookup on TypeScript
   }, 60000);
 });
 
+describe.skipIf(!has('typescript-language-server'))('a checkout without typescript', () => {
+  test('is still navigated', async () => {
+    const dir = checkout({
+      'tsconfig.json': '{}',
+      'a.ts': LIBRARY,
+      'b.ts': "import { addOne } from './a';\nexport const two = addOne(1);\n",
+    });
+    const result = await lookup(dir, 'addOne');
+    expect(result.uses?.['./b.ts']).toEqual(['1:10', '2:20']);
+  }, 60000);
+});
+
 describe.skipIf(!has('deno'))('symbol_lookup on Deno', () => {
   test('finds the function and its uses', async () => {
     const dir = checkout({
