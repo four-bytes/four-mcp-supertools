@@ -2,3 +2,9 @@ gate_run
 gate_verify
 lint_file
 run_tests
+file_outline
+lsp_code_action
+lsp_diagnostics
+lsp_hover
+lsp_references
+symbol_lookup

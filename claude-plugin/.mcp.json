@@ -4,7 +4,9 @@
     "args": [
       "${CLAUDE_PLUGIN_ROOT}/server/mcp.js",
       "--root",
-      "${CLAUDE_PROJECT_DIR}"
+      "${CLAUDE_PROJECT_DIR}",
+      "--groups",
+      "gate,lsp"
     ]
   }
 }

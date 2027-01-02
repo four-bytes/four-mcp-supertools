@@ -55,8 +55,8 @@ single-line JSON object to stdout (stderr carries only errors).
 
 Since version 0.21.0 the same gate server also ships as a Claude Code plugin
 named `four-supertools` under [claude-plugin/](claude-plugin/) — in this repo,
-versioned together with the code. It is a Claude Code plugin for the `gate` group:
-four tools over stdio, from a committed self-contained server bundle.
+versioned together with the code. It serves the `gate` and `lsp` groups
+over stdio from a committed self-contained server bundle.
 
 | Tool | Use |
 | --- | --- |
@@ -64,6 +64,7 @@ four tools over stdio, from a committed self-contained server bundle.
 | `gate_verify` | compare the working tree with the stamp: `fresh-green` / `fresh-red` / `stale` / `missing` |
 | `lint_file` | run the auto-detected linter on a file (errors/warnings only) |
 | `run_tests` | run a test file or the project suite (failures only) |
+| `symbol_lookup`, `lsp_references`, `lsp_hover`, `file_outline`, `lsp_diagnostics`, `lsp_code_action` | code navigation through the installed language servers; `lsp_code_action` can write files |
 
 Install through the four-bytes marketplace as `four-supertools@four-bytes`; for
 local development point Claude Code at the folder with
