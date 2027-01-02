@@ -207,7 +207,8 @@ export function generatedFiles(top: string, paths: string[]): Set<string> {
   const parts = listed.split('\0');
   for (let index = 0; index + 2 < parts.length; index += 3) {
     const value = parts[index + 2];
-    if (value !== 'unspecified' && value !== 'unset' && value !== 'false') {
+    // Only a clear yes: any other value keeps the file in the search.
+    if (value === 'set' || value?.toLowerCase() === 'true') {
       generated.add(parts[index]);
     }
   }

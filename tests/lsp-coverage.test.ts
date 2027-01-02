@@ -105,13 +105,15 @@ describe('findUnconfirmed', () => {
 
   it('leaves out files marked linguist-generated and counts them', async () => {
     const dir = checkout({
-      '.gitattributes': 'dist/* linguist-generated\nkeep.ts linguist-generated=false\n',
+      '.gitattributes':
+        'dist/* linguist-generated\nkeep.ts linguist-generated=false\nno.ts linguist-generated=no\n',
+      'no.ts': `main();\n${' '.repeat(1_000_001)}`,
       'dist/bundle.ts': `main();\n${' '.repeat(1_000_001)}`,
       'keep.ts': `main();\n${' '.repeat(1_000_001)}`,
     });
     expect(await search(dir)).toEqual({
       unconfirmed: [],
-      skipped: [join(dir, 'keep.ts')],
+      skipped: [join(dir, 'keep.ts'), join(dir, 'no.ts')],
       generated: 1,
     });
   });
