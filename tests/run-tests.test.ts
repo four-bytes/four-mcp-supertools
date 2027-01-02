@@ -408,6 +408,16 @@ describe('bun runs (#225)', () => {
     expect(said).not.toContain('(pass)');
   });
 
+  it('keeps every failed name when the output is cut', async () => {
+    const many = Array.from(
+      { length: 20 },
+      (_, i) => `test('broken ${i}', () => { expect(1).toBe(2); });`
+    ).join('\n');
+    const said = await run(many);
+    for (let i = 0; i < 20; i++) expect(said).toContain(`(fail) broken ${i}`);
+    expect(said).toContain('earlier lines omitted');
+  });
+
   it('runs only the filtered test', async () => {
     expect(await run(TWO, 'fine')).toStartWith('✅ 1 pass, 0 fail');
   });

@@ -259,14 +259,18 @@ export function parseDenoTestOutput(output: string, exitCode: number | null): st
 
 // bun test output: "(pass)"/"(fail)" lines, error blocks above each failure, " N pass" counts.
 export function parseBunTestOutput(output: string, exitCode: number | null): string {
-  const lines = output
+  const lines = Bun.stripANSI(output)
     .split('\n')
     .filter((line) => line.trim() && !/^(bun test v|\(pass\) )/.test(line.trim()));
   const counts = lines.filter((line) => /^\s*\d+ (pass|fail|skip|todo)$|^Ran \d+ /.test(line));
   if (exitCode === 0) {
     return `✅ ${counts.map((line) => line.trim()).join(', ') || 'All tests passed'}`;
   }
-  return `Test results: FAILED (exit ${exitCode})\n\n${lines.slice(-80).join('\n')}`;
+  // Cut from the front, but never lose the name of a failed test.
+  const cut = lines.slice(0, -80);
+  const names = cut.filter((line) => line.startsWith('(fail) '));
+  const omitted = cut.length ? [`… ${cut.length} earlier lines omitted`, ...names] : [];
+  return `Test results: FAILED (exit ${exitCode})\n\n${[...omitted, ...lines.slice(-80)].join('\n')}`;
 }
 
 function parseTestOutput(output: string): string {
@@ -402,7 +406,9 @@ Returns structured output: pass/fail counts, failure details, execution time.`,
 
       // 2. Determine framework
       const framework: TestFramework =
-        (frameworkArg as TestFramework) || detectFramework(directory, test_file);
+        frameworkArg && frameworkArg !== 'auto'
+          ? (frameworkArg as TestFramework)
+          : detectFramework(directory, test_file);
 
       // 3. Build and run command
       // Go/Rust: run from the crate/module root of the test file, not from the project directory
