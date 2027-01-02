@@ -168,9 +168,11 @@ export const smartEditTool = tool({
         );
       }
 
+      // Pass a function so $ patterns in new_string are written literally.
+      const literalReplacement = () => new_string;
       const newContent = allow_multiple
-        ? originalContent.replaceAll(old_string, new_string)
-        : originalContent.replace(old_string, new_string);
+        ? originalContent.replaceAll(old_string, literalReplacement)
+        : originalContent.replace(old_string, literalReplacement);
       writeFileSync(file_path, newContent, 'utf-8');
       firstMatchLine = originalContent
         .substring(0, originalContent.indexOf(old_string))

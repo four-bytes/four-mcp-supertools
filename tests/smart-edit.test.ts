@@ -128,4 +128,44 @@ describe('smart_edit tool', () => {
     const content = readFileSync(testFile, 'utf-8');
     expect(content).toBe('baz\nbaz\nbar\n');
   });
+
+  it('writes $ patterns literally on a single exact match', async () => {
+    writeFileSync(testFile, 'before\nTARGET\nafter\n', 'utf-8');
+    const literal = 'cost $$5 $& $1 $`';
+
+    const result = toolObject(
+      await smartEditTool.execute(
+        {
+          file_path: testFile,
+          old_string: 'TARGET',
+          new_string: literal,
+        },
+        mockCtx()
+      )
+    );
+
+    expect(result.metadata.method).toBe('exact');
+    expect(readFileSync(testFile, 'utf-8')).toBe(`before\n${literal}\nafter\n`);
+  });
+
+  it('writes $ patterns literally for allow_multiple', async () => {
+    writeFileSync(testFile, 'TARGET\nTARGET\n', 'utf-8');
+    const literal = 'cost $$5 $& $1 $`';
+
+    const result = toolObject(
+      await smartEditTool.execute(
+        {
+          file_path: testFile,
+          old_string: 'TARGET',
+          new_string: literal,
+          allow_multiple: true,
+        },
+        mockCtx()
+      )
+    );
+
+    expect(result.metadata.method).toBe('exact');
+    expect(result.metadata.matches).toBe(2);
+    expect(readFileSync(testFile, 'utf-8')).toBe(`${literal}\n${literal}\n`);
+  });
 });

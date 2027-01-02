@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `smart_edit` writes `$` patterns (`$$`, `$&`, `$1`, `` $` ``) in the new text literally on an
+  exact match instead of expanding them (#235).
 - `symbol_lookup` and `lsp_references` leave files marked `linguist-generated` in `.gitattributes`
   out of the completeness check and say once that generated files were not searched; a symbol declared
   only in a generated file is still found (#230).
