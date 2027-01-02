@@ -161,6 +161,24 @@ const lspReferencesDefinition = tool({
       };
     }
 
+    const failure = await client.failure();
+    if (failure !== null) {
+      return {
+        title: 'LSP References — Server Failed',
+        output: JSON.stringify({
+          available: false,
+          file: file_path,
+          position: { line, character },
+          count: 0,
+          references: [],
+          truncated: false,
+          complete: false,
+          hint: `The language server failed to start: ${failure}.`,
+        } satisfies LspReferencesOutput),
+        metadata: { file_path, line, character, available: false },
+      };
+    }
+
     // Ensure document is open (async to wait for LSP handshake)
     await client.openDocument(uri, fileText, languageId);
 
