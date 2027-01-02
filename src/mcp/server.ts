@@ -76,9 +76,43 @@ export async function resolveToolMap(
 // In-flight bookkeeping
 // ────────────────────────────────────────────────────────────────
 
-/** Tracks running `tools/call` handlers so stdin EOF can wait for them. */
+/**
+ * Tools that change no project file and so may be cut off when the server ends.
+ * Every other tool, including any added later, is waited for.
+ */
+const MAY_BE_CUT = new Set([
+  'file_outline',
+  'file_tree',
+  'gate_run',
+  'gate_verify',
+  'lint_file',
+  'lsp_diagnostics',
+  'lsp_hover',
+  'lsp_references',
+  'run_tests',
+  'solution_confidence',
+  'sonar_search',
+  'term_run',
+]);
+
+/** Tracks running `tools/call` handlers so that shutdown can wait for them. */
 export class InFlightTracker {
   readonly #pending = new Set<Promise<unknown>>();
+  readonly #writing = new Set<Promise<unknown>>();
+  #closed = false;
+
+  /** No further calls are started: one could begin to write while the server ends. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  close(): void {
+    this.#closed = true;
+  }
+
+  writing(): number {
+    return this.#writing.size;
+  }
 
   /** Number of tracked promises that have not settled yet. */
   size(): number {
@@ -86,19 +120,31 @@ export class InFlightTracker {
   }
 
   /** Keeps `work` counted until it settles, then returns it unchanged. */
-  track<T>(work: Promise<T>): Promise<T> {
+  track<T>(work: Promise<T>, writes = false): Promise<T> {
+    const done = (): void => {
+      this.#pending.delete(tracked);
+      this.#writing.delete(tracked);
+    };
     const tracked: Promise<T> = work.then(
       (value) => {
-        this.#pending.delete(tracked);
+        done();
         return value;
       },
       (error: unknown) => {
-        this.#pending.delete(tracked);
+        done();
         throw error;
       }
     );
     this.#pending.add(tracked);
+    if (writes) this.#writing.add(tracked);
     return tracked;
+  }
+
+  /** Resolves once no call that may write is running. */
+  async written(): Promise<void> {
+    while (this.#writing.size > 0) {
+      await Promise.allSettled([...this.#writing]);
+    }
   }
 
   /** Resolves once nothing is pending, including work that starts while waiting. */
@@ -163,9 +209,12 @@ export async function buildMcpServer(options: McpServerOptions): Promise<BuiltMc
     return toCallToolResult(result, { isError: isFailureText(text) });
   }
 
-  server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
-    inFlight.track(callTool(request, extra.signal))
-  );
+  server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+    if (inFlight.closed) {
+      throw new McpError(ErrorCode.ConnectionClosed, 'The server is shutting down');
+    }
+    return inFlight.track(callTool(request, extra.signal), !MAY_BE_CUT.has(request.params.name));
+  });
 
   return {
     server,

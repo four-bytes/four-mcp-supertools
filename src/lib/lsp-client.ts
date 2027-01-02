@@ -184,6 +184,12 @@ function normalizeDiagnosticReport(raw: unknown): Diagnostic[] | null {
 /** How long an unanswered command keeps the next one waiting. */
 const COMMAND_ANSWER_MS = 60_000;
 
+/** Shutdown stays well inside the host's ~3 s exit budget (#214). */
+const SHUTDOWN_REQUEST_TIMEOUT_MS = 400;
+const SHUTDOWN_EXIT_GRACE_MS = 800;
+const SHUTDOWN_TERM_GRACE_MS = 200;
+const SHUTDOWN_KILL_GRACE_MS = 200;
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
@@ -202,6 +208,11 @@ interface JsonRpcMessage {
 // ────────────────────────────────────────────────────────────────
 // LspClient
 // ────────────────────────────────────────────────────────────────
+
+/** A process ended by a signal has no exit code. */
+function hasExited(proc: ReturnType<typeof Bun.spawn>): boolean {
+  return proc.exitCode !== null || (proc.signalCode ?? null) !== null;
+}
 
 export class LspClient {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
@@ -907,7 +918,25 @@ export class LspClient {
 
   // ── Shutdown ───────────────────────────────────────────────
 
-  /** Graceful shutdown: shutdown request → exit notification → wait → kill. */
+  /** Wait up to `ms` for `proc` to exit; already gone counts as exited. */
+  private async waitForExit(proc: ReturnType<typeof Bun.spawn>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        proc.exited,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ms);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+    } catch {
+      // The process may already be gone.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Graceful shutdown: shutdown request → exit notification → wait → signal → kill. */
   async shutdown(): Promise<void> {
     const proc = this.proc;
     if (!proc) return;
@@ -915,27 +944,29 @@ export class LspClient {
     this.shutdownRequested = true;
 
     try {
-      await this.request<null>('shutdown', null, 5000);
+      await this.request<null>('shutdown', null, SHUTDOWN_REQUEST_TIMEOUT_MS);
     } catch {
-      // Shutdown may fail, continue with exit
+      // Shutdown may fail or time out, continue with exit
     }
 
     this.notify('exit', null);
+    await this.waitForExit(proc, SHUTDOWN_EXIT_GRACE_MS);
 
-    // Give the server ~2 s to exit on its own, then force-kill it.
-    const grace = new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2000);
-      (timer as { unref?: () => void }).unref?.();
-    });
-    try {
-      await Promise.race([proc.exited, grace]);
-    } catch {
-      // The process may already be gone.
+    if (!hasExited(proc)) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // Process may already be dead
+      }
+      await this.waitForExit(proc, SHUTDOWN_TERM_GRACE_MS);
     }
-    try {
-      if (proc.exitCode === null) proc.kill('SIGKILL');
-    } catch {
-      // Process may already be dead
+    if (!hasExited(proc)) {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // Process may already be dead
+      }
+      await this.waitForExit(proc, SHUTDOWN_KILL_GRACE_MS);
     }
 
     for (const [, pending] of this.pending) {
@@ -953,7 +984,7 @@ export class LspClient {
 
   /** Check if the client has an active process. */
   get isRunning(): boolean {
-    return this.proc !== null && !this.proc.killed && this.proc.exitCode === null;
+    return this.proc !== null && !this.proc.killed && !hasExited(this.proc);
   }
 
   // ── JSON-RPC Communication ─────────────────────────────────

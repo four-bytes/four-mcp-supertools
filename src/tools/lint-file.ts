@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { $ } from 'bun';
+import { signalGroup, spawnTracked } from '../lib/children';
 import { logDebugEvent } from '../lib/debug-logger';
 import { findGoModuleRoot, goPackageTarget } from '../lib/go-module';
 import { CARGO_METADATA_ARGS, findCargoRoot, parseCargoWorkspaceRoot } from '../lib/rust-module';
@@ -137,29 +138,38 @@ export function findVendorBinary(
   return null;
 }
 
+/** A linter that runs longer is stopped; the shorter per-linter values were never enforced. */
+export const lintLimits = { floorMs: 180000, capMs: Number.POSITIVE_INFINITY };
+
 async function runCommand(
   cmd: string[],
   cwd: string,
   timeout: number
 ): Promise<{ output: string; exitCode: number | null }> {
+  let proc;
   try {
-    const result = await $`${cmd}`.cwd(cwd).quiet().nothrow();
-    return {
-      output: result.stdout.toString() + result.stderr.toString(),
-      exitCode: result.exitCode,
-    };
-  } catch {
-    const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('timeout')), timeout)
-    );
-    try {
-      const output = await Promise.race([new Response(proc.stdout).text(), timeoutPromise]);
-      return { output, exitCode: await proc.exited };
-    } catch {
-      proc.kill();
-      return { output: '', exitCode: null };
-    }
+    proc = spawnTracked(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
+  } catch (err) {
+    return { output: err instanceof Error ? err.message : String(err), exitCode: 127 };
+  }
+  const { pid } = proc;
+  const limit = Math.min(Math.max(timeout, lintLimits.floorMs), lintLimits.capMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    signalGroup(pid, 'SIGKILL');
+  }, limit);
+  try {
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    const exitCode = await proc.exited;
+    // Cut-off output parses as "no findings".
+    if (timedOut) throw new Error(`${cmd.join(' ')} did not finish within ${limit / 1000} s`);
+    return { output: stdout + stderr, exitCode };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -590,35 +600,7 @@ Returns structured output: error count, warning count, and formatted error list.
 
       logDebugEvent('lint_file.command', { cmd: cmd.join(' '), linter });
 
-      let output: string;
-      let exitCode: number | null;
-
-      try {
-        const result = await $`${cmd}`.cwd(cwd).quiet().nothrow();
-        output = result.stdout.toString() + result.stderr.toString();
-        exitCode = result.exitCode;
-      } catch {
-        // Fall back to Bun.spawn if bun shell fails
-        const proc = Bun.spawn(cmd, {
-          cwd,
-          stdout: 'pipe',
-          stderr: 'pipe',
-        });
-
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('timeout')), timeout)
-        );
-
-        const raceResult = await Promise.race([
-          new Response(proc.stdout)
-            .text()
-            .then((t) => ({ stdout: t, stderr: '', exitCode: proc.exitCode })),
-          timeoutPromise,
-        ]);
-
-        output = raceResult.stdout;
-        exitCode = raceResult.exitCode;
-      }
+      const { output, exitCode } = await runCommand(cmd, cwd, timeout);
 
       // 4. Parse output based on linter
       let result: string;

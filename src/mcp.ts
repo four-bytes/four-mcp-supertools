@@ -14,6 +14,8 @@
 // bundle reads zod schemas at module init, before zod's lazy init otherwise runs.
 import './mcp/adapter';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { refuseNewChildren, stopChildren, useProcessGroups } from './lib/children';
+import { peekLspRegistry } from './lib/lsp-registry';
 import type { RegistryLogger } from './lib/modules/registry';
 import { assertRoot, parseArgs, USAGE, UsageError } from './mcp/args';
 import type { McpArgs, RootFs } from './mcp/args';
@@ -36,11 +38,32 @@ export interface MainOptions {
   readonly rootFs?: RootFs;
 }
 
+/** How long a running call may hold up the exit (#214). */
+const IN_FLIGHT_GRACE_MS = 150;
+/** Hard limit for the shutdown once no write is running (#214). */
+const SHUTDOWN_DEADLINE_MS = 2500;
+/** A call that writes is finished first: half a batch is worse than a late exit. */
+const WRITE_LIMIT_MS = 60000;
+
+/** Waits for `work`, at most `ms`. */
+async function within(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 /**
  * Runs the MCP entry and returns the process exit code.
  *
  * Returning 0 for a server run does not exit: the transport keeps the process
- * alive until stdin closes; the shutdown handlers await in-flight calls.
+ * alive until stdin closes or a signal arrives. Shutdown finishes running writes,
+ * gives other calls a moment, stops the commands and language servers it started
+ * and exits within a bounded time (#214).
  */
 export async function main(
   argv: string[],
@@ -98,6 +121,7 @@ export async function main(
     throw error;
   }
 
+  useProcessGroups();
   const built = await buildMcpServer({ root, groups: args.groups, logger });
   await built.server.connect(new StdioServerTransport());
 
@@ -109,16 +133,39 @@ export async function main(
   const shutdown = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
+    built.inFlight.close();
+
     void (async () => {
-      await built.inFlight.settled();
-      await built.server.close().catch(() => undefined);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await within(built.inFlight.settled(), IN_FLIGHT_GRACE_MS);
+        if (built.inFlight.writing() > 0) await within(built.inFlight.written(), WRITE_LIMIT_MS);
+
+        refuseNewChildren();
+        deadline = setTimeout(() => process.exit(0), SHUTDOWN_DEADLINE_MS);
+        stopChildren('SIGTERM');
+        const lspShutdown =
+          peekLspRegistry()
+            ?.shutdownAll()
+            .catch(() => undefined) ?? Promise.resolve();
+        await Promise.allSettled([built.server.close().catch(() => undefined), lspShutdown]);
+      } finally {
+        clearTimeout(deadline);
+        process.exit(0);
+      }
     })();
   };
 
+  // Whatever ignored the request to stop goes with the process.
+  process.on('exit', () => stopChildren('SIGKILL'));
+  // A client that is gone breaks the pipe; unhandled, that ends the process mid-write.
+  process.stdout.on('error', shutdown);
+  process.stderr.on('error', () => {});
   process.stdin.on('end', shutdown);
   process.stdin.on('close', shutdown);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
   if (process.stdin.readableEnded) shutdown();
 
   return 0;

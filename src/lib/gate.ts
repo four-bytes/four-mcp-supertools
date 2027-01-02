@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { signalGroup, spawnTracked } from './children';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -290,7 +291,7 @@ function denoEntry(root: string): string | null {
 async function listConsoleCommands(consolePath: string, cwd: string): Promise<Set<string>> {
   const commands = new Set<string>();
   try {
-    const proc = Bun.spawn(['php', consolePath, 'list', '--format=json'], {
+    const proc = spawnTracked(['php', consolePath, 'list', '--format=json'], {
       cwd,
       stdout: 'pipe',
       stderr: 'pipe',
@@ -684,17 +685,6 @@ export type GateRunner = (
 /** How long a stopped group gets to disappear, and its output to end. */
 const STOP_GRACE_MS = 1000;
 
-/** Signals the step's whole process group, so that no child of it goes on writing. */
-function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
-  try {
-    // Windows has no process groups to address this way.
-    process.kill(process.platform === 'win32' ? pid : -pid, signal);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Collects a pipe; `stop` ends it when something outside the group still holds it open. */
 function collect(stream: ReadableStream<Uint8Array>): {
   text: Promise<string>;
@@ -714,12 +704,12 @@ function collect(stream: ReadableStream<Uint8Array>): {
 }
 
 export const defaultGateRunner: GateRunner = async (command, options) => {
-  const proc = Bun.spawn(command, {
+  const proc = spawnTracked(command, {
+    detached: true,
     cwd: options.cwd,
     env: options.env,
     stdout: 'pipe',
     stderr: 'pipe',
-    detached: true,
   });
   const out = collect(proc.stdout);
   const err = collect(proc.stderr);
