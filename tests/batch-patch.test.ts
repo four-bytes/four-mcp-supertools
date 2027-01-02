@@ -57,7 +57,7 @@ describe('batch_patch tool', () => {
 
   it('reports failure on bad patch', async () => {
     const patches = JSON.stringify([
-      { file_path: file1, patch: '@@ -1 +1 @@\n-hello universe\n+hi' },
+      { file_path: file1, patch: '@@ -1 +1 @@\n-hello world\n+hi' },
       { file_path: '/tmp/nonexistent-batch-patch-test.txt', patch: 'bad' },
     ]);
 

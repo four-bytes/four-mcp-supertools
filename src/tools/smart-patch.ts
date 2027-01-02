@@ -6,22 +6,23 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { diagnosticsAfterWrite } from '../lib/write-diagnostics';
 import { logDebugEvent } from '../lib/debug-logger';
 
-/** Simple unified diff parser — extracts context, additions, and deletions per hunk. */
-function parseSimpleDiff(
-  patch: string
-): Array<{ context: string[]; additions: string[]; deletions: string[] }> {
-  const hunks: Array<{ context: string[]; additions: string[]; deletions: string[] }> = [];
+type HunkLine = { kind: 'context' | 'add' | 'del'; text: string };
+type Hunk = { lines: HunkLine[] };
+
+/** Simple unified diff parser — keeps the line order of each hunk. */
+function parseSimpleDiff(patch: string): Hunk[] {
+  const hunks: Hunk[] = [];
   const lines = patch.split('\n');
-  let current: { context: string[]; additions: string[]; deletions: string[] } | null = null;
+  let current: Hunk | null = null;
 
   for (const line of lines) {
     if (line.startsWith('@@')) {
       if (current) hunks.push(current);
-      current = { context: [], additions: [], deletions: [] };
+      current = { lines: [] };
     } else if (current) {
-      if (line.startsWith(' ')) current.context.push(line.substring(1));
-      else if (line.startsWith('+')) current.additions.push(line.substring(1));
-      else if (line.startsWith('-')) current.deletions.push(line.substring(1));
+      if (line.startsWith(' ')) current.lines.push({ kind: 'context', text: line.substring(1) });
+      else if (line.startsWith('+')) current.lines.push({ kind: 'add', text: line.substring(1) });
+      else if (line.startsWith('-')) current.lines.push({ kind: 'del', text: line.substring(1) });
     }
   }
   if (current) hunks.push(current);
@@ -63,41 +64,46 @@ export const smartPatchTool = tool({
     const offsets: number[] = [];
 
     for (const hunk of reversedHunks) {
-      if (hunk.context.length === 0 && hunk.deletions.length === 0) {
+      const oldSide = hunk.lines.filter((line) => line.kind !== 'add');
+
+      if (oldSide.length === 0) {
         // Pure addition — append to end
         offsets.unshift(fileLines.length);
-        fileLines.push(...hunk.additions);
+        fileLines.push(
+          ...hunk.lines.filter((line) => line.kind === 'add').map((line) => line.text)
+        );
         continue;
       }
 
-      // Sliding window search for context match
+      // Sliding window search for the whole old side (context and deletions in order)
       let bestMatch = -1;
       let bestMismatches = Infinity;
 
-      const searchLen = hunk.context.length + hunk.deletions.length;
-      const maxStart = fileLines.length - searchLen;
+      const maxStart = fileLines.length - oldSide.length;
 
       for (let i = 0; i <= maxStart; i++) {
         let mismatches = 0;
+        let valid = true;
 
-        // Compare context lines
-        for (let j = 0; j < hunk.context.length; j++) {
-          if (fileLines[i + j] !== hunk.context[j]) {
+        for (let j = 0; j < oldSide.length; j++) {
+          const expected = oldSide[j];
+          const actual = fileLines[i + j];
+          if (expected.kind === 'del') {
+            // Deletions must match exactly
+            if (actual !== expected.text) {
+              valid = false;
+              break;
+            }
+          } else if (actual !== expected.text) {
             mismatches++;
-            if (mismatches > fuzz) break;
+            if (mismatches > fuzz) {
+              valid = false;
+              break;
+            }
           }
         }
 
-        if (mismatches > fuzz) continue;
-
-        // Compare deletion lines (lines being replaced)
-        for (let j = 0; j < hunk.deletions.length; j++) {
-          const idx = i + hunk.context.length + j;
-          if (idx < fileLines.length && fileLines[idx] !== hunk.deletions[j]) {
-            mismatches++;
-            if (mismatches > fuzz) break;
-          }
-        }
+        if (!valid) continue;
 
         if (mismatches < bestMismatches) {
           bestMismatches = mismatches;
@@ -108,13 +114,26 @@ export const smartPatchTool = tool({
 
       if (bestMatch === -1) {
         throw new Error(
-          `Could not match hunk context (${hunk.context.length} context + ${hunk.deletions.length} deletion lines). ` +
+          `Could not match hunk context (${oldSide.length} old-side lines). ` +
             `Best mismatch: ${bestMismatches === Infinity ? 'none found' : bestMismatches} (fuzz=${fuzz})`
         );
       }
 
-      // Apply hunk at bestMatch — replace deletions only, preserve context
-      fileLines.splice(bestMatch + hunk.context.length, hunk.deletions.length, ...hunk.additions);
+      // Replace the matched old side with the new side, keeping file lines for context
+      const replacement: string[] = [];
+      let oldIndex = 0;
+      for (const line of hunk.lines) {
+        if (line.kind === 'add') {
+          replacement.push(line.text);
+        } else if (line.kind === 'context') {
+          replacement.push(fileLines[bestMatch + oldIndex]);
+          oldIndex++;
+        } else {
+          oldIndex++;
+        }
+      }
+
+      fileLines.splice(bestMatch, oldSide.length, ...replacement);
       offsets.unshift(bestMatch);
     }
 
