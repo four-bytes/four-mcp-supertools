@@ -101,6 +101,16 @@ describe('symbol_lookup', () => {
     expect(result.complete).toBe(false);
   }, 60000);
 
+  test('attributes, private fields and code after a comment are mentions', async () => {
+    const dir = checkout({
+      'a.php': '<?php\n#[\\Dep\\Far]\n# far\n * far\n/* x */ far();\n$far->go(); Far::go();\n',
+    });
+    const result = await lookup(dir, 'Far::go');
+    expect(result.mentions).toEqual({ './a.php': ['6:7', '6:18'] });
+    const plain = await lookup(dir, 'Far');
+    expect(plain.mentions?.['./a.php']).toEqual(['2:8', '6:13']);
+  }, 60000);
+
   test('a folder that does not exist is an error, not "not found"', async () => {
     const dir = checkout({ 'a.ts': 'export const a = 1;\n' });
     const result = await lookup(dir, 'a', 'nope/dir');
