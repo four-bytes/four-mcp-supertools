@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { tool } from '@opencode-ai/plugin';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { signalGroup, spawnTracked, stopChildren } from '../src/lib/children';
+import { buildMcpServer } from '../src/mcp/server';
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -377,4 +382,58 @@ describe('MCP shutdown', () => {
   it('ends the server when a call is still running', async () => {
     await runShutdownCase({ mode: 'hangs', trigger: 'stdin', waitsForResponse: false });
   }, 15_000);
+});
+
+describe('MCP shutdown and running calls', () => {
+  it('keeps writing calls apart from those that may be cut off', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'supertools-write-'));
+    const target = join(dir, 'out.txt');
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const fake = (work: () => Promise<string>) =>
+      tool({ description: 'fake', args: {}, execute: work });
+
+    const built = await buildMcpServer({
+      root: dir,
+      toolMap: {
+        batch_edit: fake(async () => {
+          await held;
+          writeFileSync(target, 'done');
+          return 'ok';
+        }),
+        run_tests: fake(() => new Promise<string>(() => {})),
+      },
+    });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await built.server.connect(serverSide);
+    await client.connect(clientSide);
+    void client.callTool({ name: 'batch_edit', arguments: {} }).catch(() => {});
+    void client.callTool({ name: 'run_tests', arguments: {} }).catch(() => {});
+    await waitUntil(() => built.inFlight.size() === 2, 2000, 'calls did not start');
+
+    built.inFlight.close();
+    expect(built.inFlight.writing()).toBe(1);
+    await expect(client.callTool({ name: 'batch_edit', arguments: {} })).rejects.toThrow(
+      'shutting down'
+    );
+    let written = false;
+    const waiting = built.inFlight.written().then(() => (written = true));
+    await Bun.sleep(300);
+    expect(written).toBe(false);
+    release();
+    await waiting;
+    expect(readFileSync(target, 'utf8')).toBe('done');
+
+    await client.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('stops the process group of a running command', async () => {
+    const proc = spawnTracked(['sh', '-c', 'sleep 30 & wait'], { stdout: 'pipe', stderr: 'pipe' });
+    await Bun.sleep(100);
+    expect(signalGroup(proc.pid, 0)).toBe(true);
+    stopChildren('SIGKILL');
+    await waitUntil(() => !signalGroup(proc.pid, 0), 3000, 'the group is still there');
+  });
 });

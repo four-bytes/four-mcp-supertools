@@ -4,6 +4,7 @@
 import { tool } from '@opencode-ai/plugin';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { signalGroup, spawnTracked } from '../lib/children';
 import { logDebugEvent } from '../lib/debug-logger';
 import { findGoModuleRoot, goPackageTarget } from '../lib/go-module';
 import { cargoTestArgs, findCargoRoot } from '../lib/rust-module';
@@ -419,7 +420,7 @@ Returns structured output: pass/fail counts, failure details, execution time.`,
       logDebugEvent('run_tests.command', { cmd: cmd.join(' '), framework });
 
       // 4. Run tests with timeout
-      const proc = Bun.spawn(cmd, {
+      const proc = spawnTracked(cmd, {
         cwd,
         stdout: 'pipe',
         stderr: 'pipe',
@@ -428,7 +429,7 @@ Returns structured output: pass/fail counts, failure details, execution time.`,
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeoutPromise = new Promise<string>((_, reject) => {
         timer = setTimeout(() => {
-          proc.kill();
+          signalGroup(proc.pid, 'SIGKILL');
           reject(new Error(`Test execution timed out after ${timeout / 1000}s`));
         }, timeout);
       });

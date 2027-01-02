@@ -4,6 +4,8 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- On shutdown the MCP server finishes calls that write before it ends, takes no new ones, and stops the
+  commands it started together with their process groups (#214).
 - The MCP server ends when stdin closes or SIGINT, SIGTERM or SIGHUP arrives, shuts down the
   language servers it started and exits within about 3 s even when a call or a server hangs (#214).
 - Tests no longer leave their folders in the temp directory (#211).

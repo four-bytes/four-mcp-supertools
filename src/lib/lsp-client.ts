@@ -208,6 +208,11 @@ interface JsonRpcMessage {
 // LspClient
 // ────────────────────────────────────────────────────────────────
 
+/** A process ended by a signal has no exit code. */
+function hasExited(proc: ReturnType<typeof Bun.spawn>): boolean {
+  return proc.exitCode !== null || (proc.signalCode ?? null) !== null;
+}
+
 export class LspClient {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
   private nextId = 1;
@@ -859,7 +864,7 @@ export class LspClient {
     this.notify('exit', null);
     await this.waitForExit(proc, SHUTDOWN_EXIT_GRACE_MS);
 
-    if (proc.exitCode === null) {
+    if (!hasExited(proc)) {
       try {
         proc.kill('SIGTERM');
       } catch {
@@ -867,7 +872,7 @@ export class LspClient {
       }
       await this.waitForExit(proc, SHUTDOWN_TERM_GRACE_MS);
     }
-    if (proc.exitCode === null) {
+    if (!hasExited(proc)) {
       try {
         proc.kill('SIGKILL');
       } catch {
@@ -889,7 +894,7 @@ export class LspClient {
 
   /** Check if the client has an active process. */
   get isRunning(): boolean {
-    return this.proc !== null && !this.proc.killed && this.proc.exitCode === null;
+    return this.proc !== null && !this.proc.killed && !hasExited(this.proc);
   }
 
   // ── JSON-RPC Communication ─────────────────────────────────

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { spawnTracked } from '../lib/children';
 import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
 import { detectFramework, type TestFramework } from './run-tests';
@@ -30,7 +31,7 @@ async function runWithTimeout(
   cwd: string,
   timeoutMs: number
 ): Promise<CommandResult> {
-  const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
+  const proc = spawnTracked(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
 
   const timeout = new Promise<never>((_, reject) =>
     setTimeout(() => {

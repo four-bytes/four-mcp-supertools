@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { spawnTracked } from '../children';
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -74,7 +75,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 export const defaultConsoleRunner: ConsoleRunner = async (cmd, opts) => {
-  const proc = Bun.spawn(cmd, {
+  const proc = spawnTracked(cmd, {
     cwd: opts.cwd,
     env: opts.env,
     stdout: 'pipe',

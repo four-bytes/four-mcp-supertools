@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 Four Bytes
 
+import { spawnTracked } from './children';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { probeSucceeds } from './binary-probe';
@@ -34,7 +35,7 @@ export function rustAnalyzerAvailable(): boolean {
 }
 
 export const defaultRustAnalyzerRunner: RustAnalyzerRunner = async (args, options) => {
-  const proc = Bun.spawn([RUST_ANALYZER_COMMAND, ...args], {
+  const proc = spawnTracked([RUST_ANALYZER_COMMAND, ...args], {
     cwd: options.cwd,
     stdout: 'pipe',
     stderr: 'pipe',
