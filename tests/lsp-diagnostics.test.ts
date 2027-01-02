@@ -49,7 +49,10 @@ function handleMessage(msg) {
   } else if (msg.method === 'textDocument/didOpen') {
     const uri = msg.params.textDocument.uri;
     if (__LATE__) {
-      send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: uri, diagnostics: [] } });
+      send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: uri, diagnostics: __EARLY__ } });
+    }
+    if (__BUSY__) {
+      send({ jsonrpc: '2.0', method: '$/progress', params: { token: 'index', value: { kind: 'begin', title: 'indexing' } } });
     }
     if (__SILENT__) return;
     setTimeout(function () {
@@ -116,6 +119,8 @@ interface MockOptions {
   workspace?: unknown[];
   /** An empty list first, the items later. */
   late?: boolean;
+  early?: unknown[];
+  busy?: boolean;
   silent?: boolean;
 }
 
@@ -125,6 +130,8 @@ function buildScript(options: MockOptions): string {
   return MOCK_SERVER.replaceAll('__PULL__', String(pull))
     .replaceAll('__LATE__', String(Boolean(options.late)))
     .replaceAll('__SILENT__', String(Boolean(options.silent)))
+    .replaceAll('__EARLY__', JSON.stringify(options.early ?? []))
+    .replaceAll('__BUSY__', String(Boolean(options.busy)))
     .replaceAll('__CAPS__', JSON.stringify(options.capabilities))
     .replaceAll('__ITEMS__', JSON.stringify(options.items))
     .replaceAll('__WORKSPACE__', JSON.stringify(options.workspace ?? []));
@@ -211,11 +218,29 @@ describe('lsp_diagnostics tool — push diagnostics', () => {
     expect(result.errors).toBe(2);
   });
 
+  it('waits for errors that follow a first list with warnings only (#229)', async () => {
+    await registerMock({ capabilities: {}, items: ITEMS, late: true, early: [ITEMS[1]] });
+    const result = parseResult(
+      await lspDiagnosticsTool.execute({ file_path: testFile }, mockCtx(testDir))
+    );
+    expect(result.errors).toBe(2);
+  });
+
+  it('does not report a server that is still working as clean (#229)', async () => {
+    await registerMock({ capabilities: {}, items: [], busy: true });
+    const result = parseResult(
+      await lspDiagnosticsTool.execute({ file_path: testFile, timeout_s: 1 }, mockCtx(testDir))
+    );
+    expect(result.checked).toBe(false);
+    expect(result.hint).not.toContain('No error');
+  });
+
   it('does not report a server that never answers as clean (#229)', async () => {
     await registerMock({ capabilities: {}, items: ITEMS, silent: true });
     const result = parseResult(
       await lspDiagnosticsTool.execute({ file_path: testFile, timeout_s: 1 }, mockCtx(testDir))
     );
+    expect(result.checked).toBe(false);
     expect(result.hint).toContain('not a clean result');
     expect(result.hint).not.toContain('No error');
   });

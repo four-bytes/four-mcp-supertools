@@ -70,6 +70,8 @@ export interface LspDiagnosticsOutput {
   hints: number;
   diagnostics: LspDiagnosticsItem[];
   truncated: boolean;
+  /** false: the server gave no full answer, so an empty list says nothing. */
+  checked?: false;
   hint?: string;
 }
 
@@ -250,23 +252,27 @@ function collectWorkspaceReports(
 }
 
 /**
- * Some servers publish an empty list first and the findings a moment later
- * (intelephense). Only after that, and once they are idle, is it empty.
+ * Some servers publish an empty or partial list first and the findings a moment
+ * later (intelephense). Only after that, and once they are idle, does a list
+ * without a relevant finding stand.
  */
 async function lateDiagnostics(
   client: LspClient,
   uri: string,
+  first: Diagnostic[],
+  relevant: (diagnostic: Diagnostic) => boolean,
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<Diagnostic[]> {
   const until = Date.now() + Math.min(EMPTY_SETTLE_MS, timeoutMs);
   const limit = Date.now() + timeoutMs;
+  let latest = first;
   while (!signal?.aborted && (Date.now() < until || (client.busy && Date.now() < limit))) {
-    const found = client.currentDiagnostics(uri);
-    if (found?.length) return found;
+    latest = client.currentDiagnostics(uri) ?? latest;
+    if (latest.some(relevant)) break;
     await Bun.sleep(50);
   }
-  return [];
+  return latest;
 }
 
 export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = {}) {
@@ -400,6 +406,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
           });
         } else {
           entries = collectWorkspaceReports(client, shown);
+          unanswered = entries.length === 0;
           const openCount = new Set(entries.map((entry) => entry.file)).size;
           fallbackHint =
             openCount > 0
@@ -463,8 +470,16 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
 
         const pushedResult = pushed.value;
         let diagnostics = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
-        if (!diagnostics.length && client.currentDiagnostics(uri) !== null) {
-          diagnostics = await lateDiagnostics(client, uri, timeoutMs, ctx.abort);
+        const relevant = (one: Diagnostic): boolean => one.severity <= severityFilter;
+        if (!diagnostics.some(relevant) && client.currentDiagnostics(uri) !== null) {
+          diagnostics = await lateDiagnostics(
+            client,
+            uri,
+            diagnostics,
+            relevant,
+            timeoutMs,
+            ctx.abort
+          );
           ctx.abort?.throwIfAborted();
         }
         unanswered =
@@ -518,6 +533,9 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         }
       }
 
+      // Nothing to show from a server that has not finished is not "clean".
+      const unchecked = filtered.length === 0 && (unanswered || client.busy);
+
       const truncated = filtered.length > maxResults;
       const limited = filtered.slice(0, maxResults);
 
@@ -546,21 +564,22 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         hints,
         diagnostics,
         truncated,
+        ...(unchecked ? { checked: false as const } : {}),
       };
 
       const hintParts: string[] = [];
       if (unconfirmed)
         hintParts.push('Unconfirmed: the server may be answering about the text before this one.');
       if (fallbackHint) hintParts.push(fallbackHint);
-      if (unanswered)
+      if (unchecked)
         hintParts.push(
-          'The server did not answer in time. This is not a clean result: ask again or raise timeout_s.'
+          'The server did not answer, or was still working. This is not a clean result: ask again or raise timeout_s.'
         );
       if (truncated) {
         hintParts.push(
           `Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise limit for the rest.`
         );
-      } else if (filtered.length === 0 && !unanswered) {
+      } else if (filtered.length === 0 && !unchecked) {
         hintParts.push(
           severityFilter === 4
             ? 'No diagnostics.'
@@ -587,6 +606,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
           infos,
           hints,
           truncated,
+          ...(unchecked ? { checked: false } : {}),
         },
       };
     },
