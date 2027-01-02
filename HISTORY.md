@@ -4,6 +4,9 @@ All notable changes to this project. Format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- `smart_patch` keeps hunk line order, searches the old side (context and deletions in order) and
+  replaces it with the new side; deletions must match exactly, fuzz counts context mismatches over the
+  whole old side, and a hunk that cannot be applied leaves the file unchanged (#236).
 - `smart_edit` writes `$` patterns (`$$`, `$&`, `$1`, `` $` ``) in the new text literally on an
   exact match instead of expanding them (#235).
 - `symbol_lookup` and `lsp_references` leave files marked `linguist-generated` in `.gitattributes`
