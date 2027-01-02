@@ -406,7 +406,8 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
           });
         } else {
           entries = collectWorkspaceReports(client, shown);
-          unanswered = entries.length === 0;
+          // Cached findings are not a check of the workspace.
+          unanswered = true;
           const openCount = new Set(entries.map((entry) => entry.file)).size;
           fallbackHint =
             openCount > 0
