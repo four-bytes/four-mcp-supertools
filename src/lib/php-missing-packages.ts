@@ -76,6 +76,8 @@ export function unresolvedPackages(file: string, root: string): Unresolved | nul
     if (vendor === 'illuminate' && installed('laravel')) return false;
     // A virtual package never has a folder of its own.
     if (!name.includes('/') || name.endsWith('-implementation')) return false;
+    // Only `laravel/framework` is the platform; the others there are tools.
+    if (vendor === 'laravel' && name !== 'laravel/framework') return false;
     return vendor in NAMESPACES && !installed(vendor);
   });
   if (missing.length === 0) return null;
@@ -86,7 +88,10 @@ export function unresolvedPackages(file: string, root: string): Unresolved | nul
   }
   return {
     missing,
-    foreign: [...wanted].flatMap((vendor) => NAMESPACES[vendor]),
+    // Components installed on their own keep their messages.
+    foreign: [...wanted]
+      .flatMap((vendor) => NAMESPACES[vendor])
+      .filter((namespace) => !(namespace === 'Illuminate\\' && installed('illuminate'))),
     own: [composer.autoload, composer['autoload-dev']]
       .flatMap((section) => [section?.['psr-4'], section?.['psr-0']])
       .flatMap((map) => Object.keys(map ?? {}))

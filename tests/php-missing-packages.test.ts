@@ -47,6 +47,7 @@ describe('missing PHP packages (#218)', () => {
 
   test('nothing is left out while the framework is installed, here or further up', () => {
     expect(look(project(MODULE, ['vendor/magento']))).toBeNull();
+    expect(look(project({ require: { 'laravel/pint': '*' } }, ['vendor/illuminate']))).toBeNull();
     expect(
       look(project({ ...MODULE, config: { 'vendor-dir': 'deps' } }, ['deps/magento']))
     ).toBeNull();
