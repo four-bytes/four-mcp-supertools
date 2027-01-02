@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Four Bytes
 
 import { getLspRegistry, resetLspRegistry } from '../src/lib/lsp-registry';
-import { matchSymbols, parseQuery } from '../src/lib/lsp-symbols';
+import { inContainer, matchSymbols, parseQuery } from '../src/lib/lsp-symbols';
 import { symbolLookupTool } from '../src/tools/symbol-lookup';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -39,9 +39,9 @@ interface Output {
   hint?: string;
 }
 
-async function lookup(dir: string, name: string): Promise<Output> {
+async function lookup(dir: string, name: string, path?: string): Promise<Output> {
   const result = await symbolLookupTool.execute(
-    { name, limit: 100 } as never,
+    { name, path, limit: 100 } as never,
     { directory: dir, abort: new AbortController().signal } as never
   );
   return JSON.parse((result as { output: string }).output) as Output;
@@ -59,15 +59,15 @@ describe('names', () => {
     const at = { start: { line: 0, character: 0 } };
     const lines = ['x Greet $total'];
     const one = (symbol: object, name: string) =>
-      matchSymbols([symbol], lines, parseQuery(name) ?? { name, container: null });
+      matchSymbols([symbol], lines, { name, container: null });
 
-    expect(
-      one({ name: '(*English).Greet', kind: 6, selectionRange: at }, 'English.Greet')
-    ).toMatchObject([{ container: 'English', kind: 'method', character: 2 }]);
+    const method = one({ name: '(*English).Greet', kind: 6, selectionRange: at }, 'Greet');
+    expect(method).toMatchObject([{ container: 'English', kind: 'method', character: 2 }]);
     expect(one({ name: '$total', kind: 7, selectionRange: at }, 'total')).toHaveLength(1);
-    expect(
-      one({ name: 'Greet', containerName: 'Other', location: { range: at } }, 'English.Greet')
-    ).toHaveLength(0);
+    const flat = one({ name: 'Greet', containerName: 'Other', location: { range: at } }, 'Greet');
+    expect(inContainer(flat[0], lines, 'English')).toBe(false);
+    expect(inContainer(flat[0], ['namespace App\\Talk;'], 'Talk')).toBe(true);
+    expect(inContainer(flat[0], ['package talk'], 'talk')).toBe(true);
   });
 });
 
@@ -84,6 +84,26 @@ describe('symbol_lookup', () => {
     const result = await lookup(checkout({ 'a.txt': 'addOne\n' }), 'addOne');
     expect(result.matches).toEqual([]);
     expect(result.hint).toContain('does not mean it is unused');
+  });
+
+  test('a folder that does not exist is an error, not "not found"', async () => {
+    const dir = checkout({ 'a.ts': 'export const a = 1;\n' });
+    const result = await lookup(dir, 'a', 'nope/dir');
+    expect(result.available).toBe(false);
+    expect(result.complete).toBeUndefined();
+  });
+
+  test('a nested repository makes the answer incomplete', async () => {
+    const dir = checkout({ 'a.txt': 'x\n' });
+    mkdirSync(join(dir, 'vendored'));
+    Bun.spawnSync(['git', 'init', '-q'], { cwd: join(dir, 'vendored') });
+    writeFileSync(join(dir, 'vendored', 'b.ts'), 'export const hidden = 1;\n');
+    expect((await lookup(dir, 'hidden')).complete).toBe(false);
+  });
+
+  test('a file without a configured server makes the answer incomplete', async () => {
+    const dir = checkout({ 'a.mts': 'export function hidden(): void {}\n' });
+    expect((await lookup(dir, 'hidden')).complete).toBe(false);
   });
 });
 
@@ -118,10 +138,21 @@ describe.skipIf(!has('intelephense'))('symbol_lookup on PHP', () => {
         '<?php\n\nclass Counter\n{\n    /** Adds one. */\n    public function addOne(int $n): int\n    {\n        return $n + 1;\n    }\n}\n',
       'run.php': '<?php\n\nfunction run(Counter $c): int\n{\n    return $c->addOne(1);\n}\n',
     });
+    const elsewhere = await lookup(dir, 'Other::addOne');
+    expect(elsewhere.matches).toMatchObject([{ in: 'Counter' }]);
+    expect(elsewhere.complete).toBe(false);
+
     const result = await lookup(dir, 'Counter::addOne');
     expect(result.definition?.signature).toContain('Adds one');
     expect(Object.keys(result.uses ?? {}).sort()).toEqual(['./Counter.php', './run.php']);
     expect(result.complete).toBe(true);
+
+    const namespaced = checkout({
+      'composer.json': '{}',
+      'a.php': '<?php\n\nnamespace App\\Stock;\n\nclass StockManager {}\n',
+    });
+    const qualified = await lookup(namespaced, 'App\\Stock\\StockManager');
+    expect(qualified.definition?.at).toBe('./a.php:5:7');
   }, 60000);
 });
 

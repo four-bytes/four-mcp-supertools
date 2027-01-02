@@ -293,6 +293,11 @@ export class LspRegistry {
     return selectServerConfig(filePath, this.runtimeFor(filePath, configRoot).configs);
   }
 
+  /** Every extension a server is configured for under this root, overrides included. */
+  extensions(root: string): string[] {
+    return this.runtimeFor(root, root).configs.flatMap((config) => config.extensions);
+  }
+
   /** How to word "no client" for a configured server. */
   whyUnavailable(filePath: string, configRoot?: string): string {
     const config = this.findConfig(filePath, configRoot);

@@ -16,7 +16,7 @@ import { checkoutFiles, gitTopLevel, isWithin } from './project-git';
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 100_000_000;
 /** Files that can use a name although the server is not configured for them. */
-const SIBLINGS: Record<string, string[]> = {
+export const SIBLINGS: Record<string, string[]> = {
   '.ts': ['.cts', '.mts', '.cjs', '.vue', '.svelte', '.astro'],
   '.php': ['.phtml'],
 };

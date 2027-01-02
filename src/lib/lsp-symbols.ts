@@ -15,6 +15,7 @@ import { projectFilter } from './project-boundary';
 import { checkoutFiles, gitTopLevel } from './project-git';
 
 const MAX_FILE_BYTES = 1_000_000;
+const MAX_TOTAL_BYTES = 100_000_000;
 
 const KINDS = [
   'file', 'module', 'namespace', 'package', 'class', 'method', 'property', 'field',
@@ -62,7 +63,20 @@ interface RawSymbol {
 
 const lastPart = (name: string): string => name.split(/\\|\.|::/).pop() ?? name;
 
-/** The declarations called `query.name` among a server's document symbols. */
+/**
+ * Whether a declaration is the one meant by `container`: its enclosing type, or
+ * the namespace or package its file declares (servers do not nest under those).
+ */
+export function inContainer(found: Declaration, lines: string[], container: string): boolean {
+  if (lastPart(found.container) === container) return true;
+  const namespace = new RegExp(
+    `^\\s*(?:namespace|package|module)\\s+(?:[\\w.\\\\:]*[.\\\\:])?${container}\\s*(?:[;{]|$)`,
+    'u'
+  );
+  return lines.some((line) => namespace.test(line));
+}
+
+/** The declarations called `name` among a server's document symbols. */
 export function matchSymbols(symbols: unknown[], lines: string[], query: Query): Declaration[] {
   const found: Declaration[] = [];
   const visit = (symbol: RawSymbol, parent: string): void => {
@@ -73,11 +87,7 @@ export function matchSymbols(symbols: unknown[], lines: string[], query: Query):
     if (receiver) [, container, name] = receiver;
     const start = (symbol.selectionRange ?? symbol.range ?? symbol.location?.range)?.start;
     const bare = name.replace(/^\$/, '');
-    if (
-      start &&
-      lastPart(bare) === query.name &&
-      (query.container === null || lastPart(container) === query.container)
-    ) {
+    if (start && lastPart(bare) === query.name) {
       // Without a selection range the position is that of the whole declaration.
       let { line, character } = start;
       for (let index = line; index < Math.min(line + 20, lines.length); index++) {
@@ -127,20 +137,29 @@ export async function findCandidates(
   const whole = new RegExp(`(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])`, 'u');
   const declares = new RegExp(
     `\\b(?:func|function|class|interface|trait|type|struct|enum|const|let|var|namespace|def|fn)\\b[^=\\n]*(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])` +
-      `|^\\s*(?:(?:public|private|protected|static|readonly|async|export|abstract|override|get|set)\\s+)*\\$?${name}\\s*[(<:=?!]`,
+      `|(?:^|[{;,(])\\s*(?:(?:public|private|protected|static|readonly|async|export|abstract|override|get|set)\\s+)*\\$?${name}\\s*[(<:=?!,]` +
+      // Go struct fields and grouped declarations
+      `|^\\s*(?:\\w+,\\s*)*${name}(?:,\\s*\\w+)*\\s+[\\w*\\[]`,
     'mu'
   );
 
   const result: Candidates = { likely: [], other: [], skipped: 0 };
+  let total = 0;
   for (const file of listed) {
     currentSignal()?.throwIfAborted();
     const path = join(top, file);
-    if (!searched.has(extname(path).toLowerCase())) continue;
     if (resolve(path) !== scope && !resolve(path).startsWith(scope + sep)) continue;
     if (!inProject(resolve(path))) continue;
     try {
       const stat = lstatSync(path);
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+      // A submodule or nested repository: what it declares was not searched.
+      if (stat.isDirectory()) {
+        result.skipped++;
+        continue;
+      }
+      if (!searched.has(extname(path).toLowerCase())) continue;
+      total += stat.size;
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
         result.skipped++;
         continue;
       }

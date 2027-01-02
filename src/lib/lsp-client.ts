@@ -930,15 +930,24 @@ export class LspClient {
     this.requireCapability('documentSymbolProvider', 'document symbols');
 
     try {
-      const result = await this.request<unknown[]>(
-        'textDocument/documentSymbol',
-        { textDocument: { uri } },
-        timeout
-      );
-      return result ?? [];
+      return await this.documentSymbolOrThrow(uri, timeout);
     } catch {
       return [];
     }
+  }
+
+  /** Like `documentSymbol`, for a caller to whom "no answer" is not "nothing declared". */
+  async documentSymbolOrThrow(uri: string, timeout = 10000): Promise<unknown[]> {
+    if (!this.proc) throw new Error('LSP server not running');
+    await this._ensureInitialized();
+    this.requireCapability('documentSymbolProvider', 'document symbols');
+
+    const result = await this.request<unknown[]>(
+      'textDocument/documentSymbol',
+      { textDocument: { uri } },
+      timeout
+    );
+    return result ?? [];
   }
 
   // ── Shutdown ───────────────────────────────────────────────
