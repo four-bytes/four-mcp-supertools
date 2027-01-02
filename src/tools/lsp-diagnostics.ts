@@ -503,6 +503,9 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       let omitted = 0;
       const filtered = entries.filter((entry) => {
         if (entry.diagnostic.severity > severityFilter) return false;
+        if (scope === 'workspace' && fileFilter && resolve(entry.file) !== resolve(fileFilter)) {
+          return false;
+        }
         if (entry.file.endsWith('.php')) {
           const dir = dirname(entry.file);
           if (!packages.has(dir)) packages.set(dir, unresolvedPackages(entry.file, root));
@@ -512,9 +515,6 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
             omitted++;
             return false;
           }
-        }
-        if (scope === 'workspace' && fileFilter) {
-          return resolve(entry.file) === resolve(fileFilter);
         }
         return true;
       });
@@ -593,7 +593,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       if (omitted > 0) {
         const names = [...leftOut].slice(0, 5).join(', ');
         hintParts.push(
-          `${omitted} undefined-type messages about other packages are left out: not installed: ${names}.`
+          `${omitted} undefined-type messages about framework types are left out: not installed: ${names}.`
         );
       }
       if (unchecked)

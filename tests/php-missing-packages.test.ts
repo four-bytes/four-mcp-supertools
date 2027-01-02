@@ -10,19 +10,18 @@ import { fromMissingPackage, unresolvedPackages } from '../src/lib/php-missing-p
 const made: string[] = [];
 afterAll(() => made.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function project(installed: boolean): string {
+function project(composer: object, installed: string[] = []): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'php-missing-')));
   made.push(dir);
-  writeFileSync(
-    join(dir, 'composer.json'),
-    JSON.stringify({
-      require: { php: '*', 'acme/framework': '*' },
-      autoload: { 'psr-4': { 'Ex\\': 'src/' } },
-    })
-  );
-  if (installed) mkdirSync(join(dir, 'vendor/acme/framework'), { recursive: true });
+  writeFileSync(join(dir, 'composer.json'), JSON.stringify(composer));
+  for (const path of installed) mkdirSync(join(dir, path), { recursive: true });
   return dir;
 }
+
+const MODULE = {
+  require: { php: '*', 'magento/framework': '*', 'psr/log-implementation': '*' },
+  autoload: { 'psr-4': { 'Ex\\': 'src/' }, classmap: ['lib/'] },
+};
 
 const undefinedType = (type: string, code = 'P1009') => ({
   range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
@@ -31,17 +30,37 @@ const undefinedType = (type: string, code = 'P1009') => ({
   message: `Undefined type '${type}'.`,
 });
 
-describe('missing PHP packages (#218)', () => {
-  test('leaves out foreign types only, and only while a package is missing', () => {
-    const dir = project(false);
-    const found = unresolvedPackages(join(dir, 'src/A.php'), dir);
-    expect(found).toEqual({ missing: ['acme/framework'], own: ['Ex\\'] });
-    expect(fromMissingPackage(undefinedType('Acme\\Helper'), found!)).toBe(true);
-    expect(fromMissingPackage(undefinedType('Ex\\Typo'), found!)).toBe(false);
-    expect(fromMissingPackage(undefinedType('Strin'), found!)).toBe(false);
-    expect(fromMissingPackage(undefinedType('Acme\\Helper', 'P1013'), found!)).toBe(false);
+const look = (dir: string, file = 'src/A.php') => unresolvedPackages(join(dir, file), dir);
 
-    const complete = project(true);
-    expect(unresolvedPackages(join(complete, 'src/A.php'), complete)).toBeNull();
+describe('missing PHP packages (#218)', () => {
+  test('leaves out types of the missing framework and what it brings, nothing else', () => {
+    const found = look(project(MODULE, ['vendor/psr']))!;
+    expect(found.missing).toEqual(['magento/framework']);
+    const left = (type: string) => fromMissingPackage(undefinedType(type), found);
+    expect(left('Magento\\Catalog\\Model\\Product')).toBe(true);
+    expect(left('Symfony\\Component\\Console\\Command')).toBe(true);
+    expect(left('Psr\\Log\\Typo')).toBe(false);
+    expect(left('Ex\\Typo')).toBe(false);
+    expect(left('App\\Servce')).toBe(false);
+    expect(fromMissingPackage(undefinedType('Magento\\A', 'P1013'), found)).toBe(false);
+  });
+
+  test('nothing is left out while the framework is installed, here or further up', () => {
+    expect(look(project(MODULE, ['vendor/magento']))).toBeNull();
+    expect(
+      look(project({ ...MODULE, config: { 'vendor-dir': 'deps' } }, ['deps/magento']))
+    ).toBeNull();
+    const mono = project({ require: {} }, ['vendor/symfony', 'packages/a']);
+    writeFileSync(
+      join(mono, 'packages/a/composer.json'),
+      JSON.stringify({ require: { 'symfony/console': '*' } })
+    );
+    expect(look(mono, 'packages/a/src/A.php')).toBeNull();
+    expect(
+      look(project({ require: { 'psr/log-implementation': '*' } }, ['vendor/psr']))
+    ).toBeNull();
+    const broken = project({});
+    writeFileSync(join(broken, 'composer.json'), 'null');
+    expect(look(broken)).toBeNull();
   });
 });
