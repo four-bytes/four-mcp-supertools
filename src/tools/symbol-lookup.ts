@@ -7,7 +7,7 @@ import { dirname, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { logDebugEvent } from '../lib/debug-logger';
 import { currentSignal, stoppable } from '../lib/lsp-abort';
-import { gatherReferences, toRelativePath, uriToPath } from '../lib/lsp-gather';
+import { GENERATED_HINT, gatherReferences, toRelativePath, uriToPath } from '../lib/lsp-gather';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 import type { ResolvedServer } from '../lib/lsp-registry.js';
 import { SIBLINGS } from '../lib/lsp-coverage';
@@ -200,6 +200,7 @@ const symbolLookupDefinition = tool({
       `${toRelativePath(match.path, baseDir)}:${match.line + 1}:${match.character + 1}`;
 
     if (matches.length === 0) {
+      if (candidates.generated > 0) notes.push(GENERATED_HINT);
       const mentions = await findMentions([...candidates.likely, ...candidates.other], query);
       const found = mentions.length > 0 ? await withoutDeclaration(mentions, baseDir) : null;
       const reason =
@@ -227,6 +228,7 @@ const symbolLookupDefinition = tool({
       });
     }
     if (matches.length > 1 || elsewhere) {
+      if (candidates.generated > 0) notes.push(GENERATED_HINT);
       if (elsewhere) notes.unshift(`None of them is in "${query.container}".`);
       else notes.unshift('Several declarations: name one with `path` or as Container.name.');
       if (matches.length > MAX_MATCHES) notes.push(`${matches.length - MAX_MATCHES} more.`);
@@ -257,6 +259,7 @@ const symbolLookupDefinition = tool({
       dir: dirname(match.path),
       extensions: own ?? [extname(match.path)],
       limit: Math.max(1, Math.floor(limit)) || DEFAULT_MAX_REFERENCES,
+      generated: candidates.generated,
     });
     const hover = await client.hover(uri, match.line, match.character).catch(() => null);
     const implementations = ['method', 'interface', 'class'].includes(match.kind)
@@ -292,6 +295,7 @@ const symbolLookupDefinition = tool({
 
     if ('failed' in gathered) {
       output['complete'] = false;
+      if (candidates.generated > 0) notes.push(GENERATED_HINT);
       notes.unshift(
         `No answer about the uses (${gathered.failed}). This does not mean it is unused.`
       );

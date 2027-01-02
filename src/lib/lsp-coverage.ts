@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { currentSignal } from './lsp-abort';
 import { projectFilter } from './project-boundary';
-import { checkoutFiles, gitTopLevel, isWithin } from './project-git';
+import { checkoutFiles, generatedFiles, gitTopLevel, isWithin } from './project-git';
 
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 100_000_000;
@@ -68,6 +68,8 @@ export interface Coverage {
   unconfirmed: { path: string; line: number }[];
   /** Entries that could not be searched: too large, unreadable, outside, submodules. */
   skipped: string[];
+  /** Files marked linguist-generated, which are not searched. */
+  generated: number;
 }
 
 /**
@@ -88,19 +90,25 @@ export async function findUnconfirmed(
   // worktree of the project is not: it holds copies of the same files.
   const around = gitTopLevel(root);
   const tops = around !== null && around !== own && isWithin(around, own) ? [own, around] : [own];
+  const searched = new Set(extensions.flatMap((ext) => [ext, ...(SIBLINGS[ext] ?? [])]));
+  const inProject = projectFilter(root);
   const files: string[] = [];
+  const generated = new Set<string>();
   for (const top of tops) {
     const listed = checkoutFiles(top);
     if (listed === null) return null;
+    const candidates = listed.filter((file) => {
+      const path = join(top, file);
+      return searched.has(extname(path).toLowerCase()) && inProject(resolve(path));
+    });
+    for (const file of generatedFiles(top, candidates)) generated.add(join(top, file));
     for (const file of listed) files.push(join(top, file));
   }
 
-  const searched = new Set(extensions.flatMap((ext) => [ext, ...(SIBLINGS[ext] ?? [])]));
   const known = new Set(covered.map(realFile));
-  const inProject = projectFilter(root);
   const whole = new RegExp(`(?<![\\p{L}\\p{N}_])${word}(?![\\p{L}\\p{N}_])`, 'u');
 
-  const result: Coverage = { unconfirmed: [], skipped: [] };
+  const result: Coverage = { unconfirmed: [], skipped: [], generated: 0 };
   let total = 0;
   for (const path of files) {
     currentSignal()?.throwIfAborted();
@@ -114,6 +122,10 @@ export async function findUnconfirmed(
       if (!inProject(resolve(path))) continue;
       if (stat.isDirectory()) result.skipped.push(path);
       if (stat.isDirectory() || !searched.has(extension) || known.has(realFile(path))) continue;
+      if (generated.has(path)) {
+        result.generated++;
+        continue;
+      }
       // The list comes from the repository: nothing outside the project is read.
       total += stat.size;
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) result.skipped.push(path);

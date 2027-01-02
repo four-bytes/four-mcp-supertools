@@ -115,7 +115,13 @@ function isCheckoutOf(commonDir: string, dir: string): boolean {
  * Runs git with nothing inherited from the environment or the user's and system
  * configuration, and no `git` taken from the project itself. Null when it fails.
  */
-function runGit(commonDir: string, top: string, cwd: string, args: string[]): string | null {
+function runGit(
+  commonDir: string,
+  top: string,
+  cwd: string,
+  args: string[],
+  input?: string
+): string | null {
   const path = (process.env.PATH ?? '')
     .split(delimiter)
     .filter((entry) => {
@@ -140,6 +146,7 @@ function runGit(commonDir: string, top: string, cwd: string, args: string[]): st
         // No transport at all, also for a git without the variable above.
         GIT_ALLOW_PROTOCOL: 'none',
       },
+      ...(input === undefined ? {} : { stdin: Buffer.from(input) }),
       stdout: 'pipe',
       stderr: 'ignore',
       timeout: GIT_TIMEOUT_MS,
@@ -175,6 +182,36 @@ export function checkoutFiles(top: string): string[] | null {
   ];
   const listed = runGit(common, top, top, args);
   return listed === null ? null : listed.split('\0').filter(Boolean);
+}
+
+/**
+ * Which of `paths` (relative to `top`) are marked `linguist-generated` in the
+ * repository's `.gitattributes`. Empty when git cannot answer.
+ */
+export function generatedFiles(top: string, paths: string[]): Set<string> {
+  if (paths.length === 0) return new Set();
+  const common = linkedCommonDir(top) ?? mainCommonDir(top);
+  if (!common) return new Set();
+  const gitDir = gitFileTarget(top) ?? join(top, '.git');
+  const args = [
+    `--git-dir=${gitDir}`,
+    `--work-tree=${top}`,
+    'check-attr',
+    '-z',
+    '--stdin',
+    'linguist-generated',
+  ];
+  const listed = runGit(common, top, top, args, paths.join('\0') + '\0');
+  if (listed === null) return new Set();
+  const generated = new Set<string>();
+  const parts = listed.split('\0');
+  for (let index = 0; index + 2 < parts.length; index += 3) {
+    const value = parts[index + 2];
+    if (value !== 'unspecified' && value !== 'unset' && value !== 'false') {
+      generated.add(parts[index]);
+    }
+  }
+  return generated;
 }
 
 /** Checkouts of the same repository as `top` that confirm they belong to it. */

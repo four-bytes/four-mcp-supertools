@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { currentSignal } from './lsp-abort';
 import { projectFilter } from './project-boundary';
-import { checkoutFiles, gitTopLevel } from './project-git';
+import { checkoutFiles, generatedFiles, gitTopLevel } from './project-git';
 
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 100_000_000;
@@ -125,6 +125,8 @@ export interface Candidates {
   likely: string[];
   other: string[];
   skipped: number;
+  /** Files marked linguist-generated, which are not searched. */
+  generated: number;
 }
 
 /** The name as a whole word, not as part of a longer one. */
@@ -181,7 +183,7 @@ export async function findCandidates(
   extensions: string[]
 ): Promise<Candidates | null> {
   const isFile = lstatSync(scope, { throwIfNoEntry: false })?.isFile() ?? false;
-  if (isFile) return { likely: [scope], other: [], skipped: 0 };
+  if (isFile) return { likely: [scope], other: [], skipped: 0, generated: 0 };
   const top = gitTopLevel(scope);
   const listed = top === null ? null : checkoutFiles(top);
   if (top === null || listed === null) return null;
@@ -197,9 +199,16 @@ export async function findCandidates(
     'mu'
   );
 
-  const result: Candidates = { likely: [], other: [], skipped: 0 };
+  const result: Candidates = { likely: [], other: [], skipped: 0, generated: 0 };
   const within = (path: string): boolean => path === scope || path.startsWith(scope + sep);
   if (scope !== top && !listed.some((file) => within(resolve(top, file)))) result.skipped++;
+  const generated = generatedFiles(
+    top,
+    listed.filter((file) => {
+      const path = resolve(top, file);
+      return within(path) && inProject(path) && searched.has(extname(path).toLowerCase());
+    })
+  );
   let total = 0;
   for (const file of listed) {
     currentSignal()?.throwIfAborted();
@@ -214,6 +223,10 @@ export async function findCandidates(
         continue;
       }
       if (!searched.has(extname(path).toLowerCase())) continue;
+      if (generated.has(file)) {
+        result.generated++;
+        continue;
+      }
       total += stat.size;
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
         result.skipped++;
