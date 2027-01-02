@@ -199,8 +199,14 @@ const symbolLookupDefinition = tool({
     const place = (match: Match): string =>
       `${toRelativePath(match.path, baseDir)}:${match.line + 1}:${match.character + 1}`;
 
+    // Mentions and uses are never searched in generated files.
+    const leftOut =
+      candidates.generated > 0 ||
+      (candidates.fallback.length > 0 &&
+        !matches.some((match) => candidates.fallback.includes(match.path)));
+
     if (matches.length === 0) {
-      if (candidates.generated > 0) notes.push(GENERATED_HINT);
+      if (leftOut) notes.push(GENERATED_HINT);
       const mentions = await findMentions([...candidates.likely, ...candidates.other], query);
       const found = mentions.length > 0 ? await withoutDeclaration(mentions, baseDir) : null;
       const reason =
@@ -228,7 +234,7 @@ const symbolLookupDefinition = tool({
       });
     }
     if (matches.length > 1 || elsewhere) {
-      if (candidates.generated > 0) notes.push(GENERATED_HINT);
+      if (leftOut) notes.push(GENERATED_HINT);
       if (elsewhere) notes.unshift(`None of them is in "${query.container}".`);
       else notes.unshift('Several declarations: name one with `path` or as Container.name.');
       if (matches.length > MAX_MATCHES) notes.push(`${matches.length - MAX_MATCHES} more.`);
