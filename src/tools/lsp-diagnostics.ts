@@ -22,6 +22,8 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 120_000;
 const PUSH_AFTER_PULL_MS = 500;
 const PULL_RETRY_MS = 250;
+/** How long an empty pushed answer has to stand: findings may follow it. */
+const EMPTY_SETTLE_MS = 1000;
 const WORKSPACE_SCAN_DEPTH = 3;
 
 const SKIP_DIRS = new Set([
@@ -247,6 +249,26 @@ function collectWorkspaceReports(
   return entries;
 }
 
+/**
+ * Some servers publish an empty list first and the findings a moment later
+ * (intelephense). Only after that, and once they are idle, is it empty.
+ */
+async function lateDiagnostics(
+  client: LspClient,
+  uri: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<Diagnostic[]> {
+  const until = Date.now() + Math.min(EMPTY_SETTLE_MS, timeoutMs);
+  const limit = Date.now() + timeoutMs;
+  while (!signal?.aborted && (Date.now() < until || (client.busy && Date.now() < limit))) {
+    const found = client.currentDiagnostics(uri);
+    if (found?.length) return found;
+    await Bun.sleep(50);
+  }
+  return [];
+}
+
 export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = {}) {
   const { logger } = options;
 
@@ -356,6 +378,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
 
       // ── Collect raw diagnostics ───────────────────────────────
       let unconfirmed = false;
+      let unanswered = false;
       let entries: RawEntry[];
       let fallbackHint: string | undefined;
 
@@ -410,6 +433,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
 
         const pullAdvertised = hasPullDiagnostics(client);
         let pulled: Diagnostic[] = [];
+        let pullAnswered = false;
         const pullDeadline = Date.now() + timeoutMs;
         while (pullAdvertised && !ctx.abort?.aborted && Date.now() < pullDeadline) {
           if (pushed.value !== null && pushed.value.length > 0) break;
@@ -417,6 +441,7 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
             uri,
             Math.max(1000, Math.min(timeoutMs, 5000))
           );
+          pullAnswered ||= result !== null;
           if (result !== null && result.length > 0) {
             pulled = result;
             break;
@@ -437,7 +462,13 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
         }
 
         const pushedResult = pushed.value;
-        const diagnostics = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
+        let diagnostics = pushedResult && pushedResult.length > 0 ? pushedResult : pulled;
+        if (!diagnostics.length && client.currentDiagnostics(uri) !== null) {
+          diagnostics = await lateDiagnostics(client, uri, timeoutMs, ctx.abort);
+          ctx.abort?.throwIfAborted();
+        }
+        unanswered =
+          !diagnostics.length && !pullAnswered && client.currentDiagnostics(uri) === null;
 
         // Held back as possibly about the text before, and nothing newer came.
         unconfirmed =
@@ -521,11 +552,15 @@ export function createLspDiagnosticsTool(options: { logger?: RegistryLogger } = 
       if (unconfirmed)
         hintParts.push('Unconfirmed: the server may be answering about the text before this one.');
       if (fallbackHint) hintParts.push(fallbackHint);
+      if (unanswered)
+        hintParts.push(
+          'The server did not answer in time. This is not a clean result: ask again or raise timeout_s.'
+        );
       if (truncated) {
         hintParts.push(
           `Showing ${diagnostics.length} of ${filtered.length} diagnostics; raise limit for the rest.`
         );
-      } else if (filtered.length === 0) {
+      } else if (filtered.length === 0 && !unanswered) {
         hintParts.push(
           severityFilter === 4
             ? 'No diagnostics.'
