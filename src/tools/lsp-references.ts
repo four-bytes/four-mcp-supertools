@@ -4,14 +4,14 @@
 import { tool } from '@opencode-ai/plugin';
 import { logDebugEvent } from '../lib/debug-logger';
 import { stoppable } from '../lib/lsp-abort';
-import { outsideProjectHint, projectFilter, resolveInProject } from '../lib/project-boundary';
-import { findUnconfirmed, wordAt } from '../lib/lsp-coverage';
-import { dirname, extname, relative } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { outsideProjectHint, resolveInProject } from '../lib/project-boundary';
+import { wordAt } from '../lib/lsp-coverage';
+import { gatherReferences } from '../lib/lsp-gather';
+import { dirname, extname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { getLspRegistry } from '../lib/lsp-registry.js';
 
 const DEFAULT_MAX_RESULTS = 50;
-const MAX_UNCONFIRMED = 20;
 
 interface LspReferencesOutput {
   available: boolean;
@@ -26,22 +26,6 @@ interface LspReferencesOutput {
   /** `file:line` of files that contain the name but no reference from the server. */
   unconfirmed?: string[];
   hint?: string;
-}
-
-function uriToPath(uri: string): string {
-  if (!uri.startsWith('file://')) return uri;
-  try {
-    return fileURLToPath(uri);
-  } catch {
-    return uri.slice(7);
-  }
-}
-
-function toRelativePath(uri: string, baseDir: string): string {
-  const filePath = uriToPath(uri);
-  const rel = relative(baseDir, filePath);
-  if (rel.startsWith('..') || rel === '') return filePath;
-  return './' + rel;
 }
 
 const lspReferencesDefinition = tool({
@@ -182,15 +166,21 @@ const lspReferencesDefinition = tool({
     // Ensure document is open (async to wait for LSP handshake)
     await client.openDocument(uri, fileText, languageId);
 
-    // A server that is still loading the project knows only part of it.
-    const settled = await client.settle();
+    const gathered = await gatherReferences({
+      client,
+      uri,
+      line: lspLine,
+      character: lspChar,
+      word: wordAt(fileText.split('\n')[lspLine] ?? '', lspChar),
+      root,
+      baseDir,
+      dir: dirname(absPath),
+      extensions: extensions ?? [extname(absPath)],
+      limit: validatedMax,
+    });
+    ctx.abort?.throwIfAborted();
 
-    let rawReferences;
-    try {
-      rawReferences = await client.references(uri, lspLine, lspChar);
-    } catch (err: unknown) {
-      ctx.abort?.throwIfAborted();
-      const reason = err instanceof Error ? err.message : String(err);
+    if ('failed' in gathered) {
       return {
         title: 'LSP References — No Answer',
         output: JSON.stringify({
@@ -201,91 +191,29 @@ const lspReferencesDefinition = tool({
           references: [],
           truncated: false,
           complete: false,
-          hint: `The language server gave no answer (${reason}). This does not mean the symbol is unused.`,
+          hint: `The language server gave no answer (${gathered.failed}). This does not mean the symbol is unused.`,
         } satisfies LspReferencesOutput),
         metadata: { file_path, line, character, available: false },
       };
     }
-    ctx.abort?.throwIfAborted();
-
-    // The server may know files beyond the project; those are counted, not named.
-    const inProject = projectFilter(root);
-    const found = rawReferences.filter((loc) => inProject(uriToPath(loc.uri)));
-    const outside = rawReferences.length - found.length;
-    const truncated = found.length > validatedMax;
-    const limited = found.slice(0, validatedMax);
-
-    const references = limited.map((loc) => ({
-      file: toRelativePath(loc.uri, baseDir),
-      line: loc.range.start.line + 1, // Convert 0-based to 1-based
-      character: loc.range.start.character + 1,
-    }));
 
     logDebugEvent('lsp_references.complete', {
       file: file_path,
       position: { line, character },
-      total: rawReferences.length,
-      returned: references.length,
+      returned: gathered.references.length,
     });
-
-    const word = wordAt(fileText.split('\n')[lspLine] ?? '', lspChar);
-    const coverage = word
-      ? await findUnconfirmed(
-          root,
-          dirname(absPath),
-          word,
-          extensions ?? [extname(absPath)],
-          found.map((loc) => uriToPath(loc.uri))
-        )
-      : null;
 
     const output: LspReferencesOutput = {
       available: true,
       file: file_path,
       position: { line, character },
-      count: references.length,
-      references,
-      truncated,
-      complete:
-        settled &&
-        !truncated &&
-        outside === 0 &&
-        coverage !== null &&
-        coverage.unconfirmed.length === 0 &&
-        coverage.skipped.length === 0,
+      count: gathered.references.length,
+      references: gathered.references,
+      truncated: gathered.truncated,
+      complete: gathered.complete,
     };
-
-    const hints: string[] = [];
-    if (truncated) {
-      const remaining = found.length - validatedMax;
-      hints.push(
-        `Only showing ${validatedMax} of ${found.length} references. …and ${remaining} more.`
-      );
-    }
-    if (outside > 0) hints.push(`${outside} references outside the project are not listed.`);
-    if (!settled) hints.push('The server was still loading the project; ask again.');
-    if (coverage === null) {
-      hints.push('Completeness not checked (no name at this position, or not a git checkout).');
-    } else {
-      const { unconfirmed, skipped } = coverage;
-      if (unconfirmed.length > 0) {
-        output.unconfirmed = unconfirmed
-          .slice(0, MAX_UNCONFIRMED)
-          .map(({ path, line }) => `${toRelativePath(pathToFileURL(path).href, baseDir)}:${line}`);
-        hints.push(
-          `"${word}" also occurs in ${unconfirmed.length} file(s) without a reference from the server; check them (comments, strings or another symbol of that name are possible).`
-        );
-      }
-      if (skipped.length > 0) {
-        const names = skipped
-          .slice(0, 5)
-          .map((path) => toRelativePath(pathToFileURL(path).href, baseDir));
-        hints.push(
-          `${skipped.length} entries were not searched (large, unreadable, outside or a submodule): ${names.join(', ')}.`
-        );
-      }
-    }
-    if (hints.length > 0) output.hint = hints.join(' ');
+    if (gathered.unconfirmed) output.unconfirmed = gathered.unconfirmed;
+    if (gathered.hint) output.hint = gathered.hint;
 
     return {
       title: 'LSP References',

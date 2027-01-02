@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025-2026 Four Bytes
+
+import { getLspRegistry, resetLspRegistry } from '../src/lib/lsp-registry';
+import { matchSymbols, parseQuery } from '../src/lib/lsp-symbols';
+import { symbolLookupTool } from '../src/tools/symbol-lookup';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+const dirs: string[] = [];
+
+afterAll(async () => {
+  await getLspRegistry().shutdownAll();
+  resetLspRegistry();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function checkout(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'symbol-lookup-'));
+  dirs.push(dir);
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  Bun.spawnSync(['git', 'init', '-q'], { cwd: dir });
+  Bun.spawnSync(['git', 'add', '-A'], { cwd: dir });
+  return dir;
+}
+
+interface Output {
+  available: boolean;
+  complete?: boolean;
+  matches?: { at: string; kind: string; in?: string }[];
+  definition?: { at: string; signature: string };
+  uses?: Record<string, string[]>;
+  implementations?: string[];
+  hint?: string;
+}
+
+async function lookup(dir: string, name: string): Promise<Output> {
+  const result = await symbolLookupTool.execute(
+    { name, limit: 100 } as never,
+    { directory: dir, abort: new AbortController().signal } as never
+  );
+  return JSON.parse((result as { output: string }).output) as Output;
+}
+
+describe('names', () => {
+  test('are read with or without their container', () => {
+    expect(parseQuery('addOne')).toEqual({ name: 'addOne', container: null });
+    expect(parseQuery('Counter::addOne()')).toEqual({ name: 'addOne', container: 'Counter' });
+    expect(parseQuery('Ex\\Counter')).toEqual({ name: 'Counter', container: 'Ex' });
+    expect(parseQuery('a b')).toBeNull();
+  });
+
+  test('match gopls receivers, PHP properties and flat symbol lists', () => {
+    const at = { start: { line: 0, character: 0 } };
+    const lines = ['x Greet $total'];
+    const one = (symbol: object, name: string) =>
+      matchSymbols([symbol], lines, parseQuery(name) ?? { name, container: null });
+
+    expect(
+      one({ name: '(*English).Greet', kind: 6, selectionRange: at }, 'English.Greet')
+    ).toMatchObject([{ container: 'English', kind: 'method', character: 2 }]);
+    expect(one({ name: '$total', kind: 7, selectionRange: at }, 'total')).toHaveLength(1);
+    expect(
+      one({ name: 'Greet', containerName: 'Other', location: { range: at } }, 'English.Greet')
+    ).toHaveLength(0);
+  });
+});
+
+describe('symbol_lookup', () => {
+  test('outside git it asks for the file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'symbol-nogit-'));
+    dirs.push(dir);
+    const result = await lookup(dir, 'addOne');
+    expect(result.available).toBe(false);
+    expect(result.hint).toContain('`path`');
+  });
+
+  test('a name declared nowhere is not called unused', async () => {
+    const result = await lookup(checkout({ 'a.txt': 'addOne\n' }), 'addOne');
+    expect(result.matches).toEqual([]);
+    expect(result.hint).toContain('does not mean it is unused');
+  });
+});
+
+const has = (command: string): boolean => Bun.which(command) !== null;
+
+describe.skipIf(!has('gopls') || !has('go'))('symbol_lookup on Go', () => {
+  const dir = () =>
+    checkout({
+      'go.mod': 'module ex\n\ngo 1.22\n',
+      'a.go':
+        'package main\n\ntype Greeter interface{ Greet() string }\n\ntype English struct{}\n\n// Greet says hello.\nfunc (English) Greet() string { return "hi" }\n\nfunc Use(g Greeter) string { return g.Greet() }\n',
+      'b.go': 'package main\n\nfunc main() { _ = Use(English{}) }\n',
+    });
+
+  test('lists several declarations, then answers for the named one', async () => {
+    const project = dir();
+    const several = await lookup(project, 'Greet');
+    expect(several.matches?.map((match) => match.in)).toEqual(['Greeter', 'English']);
+
+    const one = await lookup(project, 'English.Greet');
+    expect(one.definition?.signature).toContain('Greet says hello');
+    expect(one.uses).toEqual({ './a.go': ['8:16', '10:39'] });
+    expect(one.complete).toBe(true);
+  }, 60000);
+});
+
+describe.skipIf(!has('intelephense'))('symbol_lookup on PHP', () => {
+  test('finds a method and its call', async () => {
+    const dir = checkout({
+      'composer.json': '{}',
+      'Counter.php':
+        '<?php\n\nclass Counter\n{\n    /** Adds one. */\n    public function addOne(int $n): int\n    {\n        return $n + 1;\n    }\n}\n',
+      'run.php': '<?php\n\nfunction run(Counter $c): int\n{\n    return $c->addOne(1);\n}\n',
+    });
+    const result = await lookup(dir, 'Counter::addOne');
+    expect(result.definition?.signature).toContain('Adds one');
+    expect(Object.keys(result.uses ?? {}).sort()).toEqual(['./Counter.php', './run.php']);
+    expect(result.complete).toBe(true);
+  }, 60000);
+});
+
+const LIBRARY =
+  '/** Adds one. */\nexport function addOne(n: number): number {\n  return n + 1;\n}\n';
+
+describe.skipIf(!has('typescript-language-server'))('symbol_lookup on TypeScript', () => {
+  test('finds the function and its uses right after a cold start', async () => {
+    const dir = checkout({
+      'tsconfig.json': '{"compilerOptions":{"strict":true}}',
+      'package.json': '{}',
+      '.gitignore': 'node_modules\n',
+      'a.ts': LIBRARY,
+      'b.ts': "import { addOne } from './a';\nexport const two = addOne(1);\n",
+    });
+    mkdirSync(join(dir, 'node_modules'));
+    symlinkSync(
+      join(import.meta.dir, '..', 'node_modules', 'typescript'),
+      join(dir, 'node_modules', 'typescript')
+    );
+    const result = await lookup(dir, 'addOne');
+    expect(result.definition?.at).toBe('./a.ts:2:17');
+    expect(result.uses?.['./b.ts']).toEqual(['1:10', '2:20']);
+    expect(result.complete).toBe(true);
+  }, 60000);
+});
+
+describe.skipIf(!has('deno'))('symbol_lookup on Deno', () => {
+  test('finds the function and its uses', async () => {
+    const dir = checkout({
+      'deno.json': '{}',
+      'a.ts': LIBRARY,
+      'b.ts': "import { addOne } from './a.ts';\nexport const two = addOne(1);\n",
+    });
+    const result = await lookup(dir, 'addOne');
+    expect(result.definition?.signature).toContain('Adds one');
+    expect(result.uses?.['./b.ts']).toEqual(['1:10', '2:20']);
+    expect(result.complete).toBe(true);
+  }, 60000);
+});
